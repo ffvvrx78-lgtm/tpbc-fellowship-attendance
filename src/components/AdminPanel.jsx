@@ -1,4 +1,5 @@
 import React, { useState, useEffect, useCallback } from 'react';
+import { createPortal } from 'react-dom';
 import {
   ShieldCheck,
   Lock,
@@ -235,7 +236,8 @@ export default function AdminPanel({ onClose }) {
                 type="password"
                 value={passcode}
                 onChange={(e) => setPasscode(e.target.value)}
-                placeholder="輸入密碼（測試預設：tpbc2026）"
+                placeholder="請輸入同工專用管理密碼"
+                autoComplete="current-password"
                 autoFocus
                 className="w-full h-12 px-4 rounded-2xl bg-[#F6F3EC] text-[15px] border border-transparent focus:border-[#1E2B2A] focus:bg-white focus:outline-none transition"
               />
@@ -864,12 +866,13 @@ export default function AdminPanel({ onClose }) {
         </div>
       )}
 
-      {/* 管理員快捷編輯儲存格彈窗 */}
-      {editingCell && (
-        <div
-          className="fixed inset-0 z-50 bg-black/45 flex items-center justify-center p-4"
-          onClick={() => setEditingCell(null)}
-        >
+      {/* 管理員快捷編輯儲存格彈窗（以 Portal 掛載於 body，避免父層動畫影響定位） */}
+      {editingCell &&
+        createPortal(
+          <div
+            className="fixed inset-0 z-50 bg-black/45 flex items-center justify-center p-4"
+            onClick={() => setEditingCell(null)}
+          >
           <form
             onSubmit={handleSaveCell}
             onClick={(e) => e.stopPropagation()}
@@ -945,8 +948,9 @@ export default function AdminPanel({ onClose }) {
               儲存變更
             </button>
           </form>
-        </div>
-      )}
+        </div>,
+          document.body
+        )}
     </div>
   );
 }

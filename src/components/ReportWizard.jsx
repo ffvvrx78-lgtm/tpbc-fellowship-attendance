@@ -1,4 +1,5 @@
 import React, { useState, useEffect, useCallback } from 'react';
+import { createPortal } from 'react-dom';
 import confetti from 'canvas-confetti';
 import {
   ChevronDown,
@@ -798,13 +799,14 @@ export default function ReportWizard({
       )}
 
       {/* ================= 報數成功心理成就慶祝彈窗 ================= */}
-      {celebration && (
-        <div
-          className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-[#162120]/60 backdrop-blur-[4px]"
-          role="dialog"
-          aria-modal="true"
-          aria-label="報數成功，願主祝福你"
-        >
+      {celebration &&
+        createPortal(
+          <div
+            className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-[#162120]/60 backdrop-blur-[4px]"
+            role="dialog"
+            aria-modal="true"
+            aria-label="報數成功，願主祝福你"
+          >
           <div className="animate-pop-in w-full max-w-[400px] bg-white rounded-[32px] p-6 shadow-2xl border border-[#E8E3D9] text-center relative overflow-hidden">
             {/* 頂部柔光 */}
             <div
@@ -942,8 +944,9 @@ export default function ReportWizard({
               </div>
             </div>
           </div>
-        </div>
-      )}
+        </div>,
+          document.body
+        )}
 
       {/* 團契選擇彈窗 */}
       <FellowshipPickerModal

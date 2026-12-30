@@ -1,4 +1,5 @@
 import React, { useMemo, useState, useEffect, useRef } from 'react';
+import { createPortal } from 'react-dom';
 import { Search, X, Check, Users } from 'lucide-react';
 
 const ZONE_META = {
@@ -56,7 +57,7 @@ export default function FellowshipPickerModal({
 
   if (!open) return null;
 
-  return (
+  return createPortal(
     <div
       className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-[#182221]/50 backdrop-blur-[3px]"
       onClick={onClose}
@@ -225,6 +226,7 @@ export default function FellowshipPickerModal({
           )}
         </div>
       </div>
-    </div>
+    </div>,
+    document.body
   );
 }
