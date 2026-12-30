@@ -39,7 +39,6 @@ export default function FellowshipPickerModal({
       if (!q) return true;
       return (
         f.name.toLowerCase().includes(q) ||
-        f.pastor.toLowerCase().includes(q) ||
         f.zone.toLowerCase().includes(q)
       );
     });
@@ -99,7 +98,7 @@ export default function FellowshipPickerModal({
               type="text"
               value={query}
               onChange={(e) => setQuery(e.target.value)}
-              placeholder="搜尋團契名稱或負責同工（如：恩青、以諾）"
+              placeholder="搜尋團契名稱或牧區（如：恩青、以諾、樂齡）"
               className="w-full h-11 pl-10 pr-9 rounded-2xl bg-[#F5F2EB] text-[15px] text-[#1E2B2A] placeholder:text-[#8E9C99] border border-transparent focus:border-[#1F6E5C] focus:bg-white focus:outline-none transition"
             />
             {query && (
@@ -211,11 +210,6 @@ export default function FellowshipPickerModal({
                           >
                             {f.zone}區
                           </span>
-                          {f.pastor && (
-                            <span className="text-[11px] text-[#7D8E8B] truncate">
-                              {f.pastor}
-                            </span>
-                          )}
                         </div>
                       </button>
                     );

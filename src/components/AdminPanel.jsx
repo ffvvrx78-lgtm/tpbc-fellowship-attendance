@@ -309,7 +309,7 @@ export default function AdminPanel({ onClose }) {
             const item = list[ctx.dataIndex];
             if (!item) return '';
             const sign = item.delta > 0 ? '+' : '';
-            return ` ${item.baseVal} → ${item.currVal} 人 (${sign}${item.delta}人 / ${sign}${item.pctChange}%) · 同工：${item.pastor}`;
+            return ` ${item.baseVal} → ${item.currVal} 人 (${sign}${item.delta}人 / ${sign}${item.pctChange}%) · ${item.zone}區`;
           },
         },
       },
@@ -333,7 +333,6 @@ export default function AdminPanel({ onClose }) {
       if (!q) return true;
       return (
         m.name.toLowerCase().includes(q) ||
-        m.pastor.toLowerCase().includes(q) ||
         m.zone.toLowerCase().includes(q)
       );
     })
@@ -505,7 +504,7 @@ export default function AdminPanel({ onClose }) {
                       >
                         <span className="font-bold text-[#1E2B2A]">
                           {g.name}
-                          <span className="font-normal text-[#6B7C79] ml-1.5">({g.pastor})</span>
+                          <span className="font-normal text-[#6B7C79] ml-1.5">({g.zone}區)</span>
                         </span>
                         <span className="font-num font-bold text-emerald-700">
                           {g.baseVal} → {g.currVal}人（+{g.pctChange}%）
@@ -543,7 +542,7 @@ export default function AdminPanel({ onClose }) {
                       >
                         <span className="font-bold text-[#1E2B2A]">
                           {d.name}
-                          <span className="font-normal text-[#6B7C79] ml-1.5">({d.pastor})</span>
+                          <span className="font-normal text-[#6B7C79] ml-1.5">({d.zone}區)</span>
                         </span>
                         <span className="font-num font-bold text-rose-700">
                           {d.baseVal} → {d.currVal}人（{d.pctChange}%）
@@ -570,7 +569,7 @@ export default function AdminPanel({ onClose }) {
                         <div>
                           <span className="font-bold text-[#1E2B2A]">{c.name}</span>
                           <span className="text-[#738481] ml-1.5">
-                            {c.zone}區 · {c.pastor}
+                            {c.zone}區
                           </span>
                           <div className="text-[11px] text-[#8B7356] mt-0.5 font-num">
                             2026已報 {c.monthsReported2026} 個月 · 均 {c.avg2026 ?? '—'} 人
@@ -601,7 +600,7 @@ export default function AdminPanel({ onClose }) {
                 type="text"
                 value={matrixQuery}
                 onChange={(e) => setMatrixQuery(e.target.value)}
-                placeholder="搜尋團契、牧區或同工…"
+                placeholder="搜尋團契名稱或牧區…"
                 className="w-full h-10 pl-9 pr-3 rounded-xl bg-[#F5F2EB] text-xs focus:outline-none focus:bg-white focus:ring-2 focus:ring-[#1F6E5C]/30"
               />
             </div>
@@ -621,7 +620,7 @@ export default function AdminPanel({ onClose }) {
             <table className="w-full text-xs min-w-[500px]">
               <thead>
                 <tr className="text-[#738481] border-b border-[#EFECE5] text-left">
-                  <th className="py-2 font-bold">團契 / 同工</th>
+                  <th className="py-2 font-bold">團契 / 牧區</th>
                   <th className="py-2 font-bold text-right">2024均</th>
                   <th className="py-2 font-bold text-right">2025均</th>
                   <th className="py-2 font-bold text-right">2026均</th>
@@ -641,7 +640,7 @@ export default function AdminPanel({ onClose }) {
                         )}
                       </div>
                       <div className="text-[11px] text-[#7D8E8B]">
-                        {m.zone}區 · {m.pastor}
+                        {m.zone}區
                       </div>
                     </td>
                     <td className="py-2.5 text-right font-num text-[#5C6E6B]">
@@ -760,7 +759,7 @@ export default function AdminPanel({ onClose }) {
                     <tr key={r.fellowshipId} className={!r.hasAnyRecord ? 'bg-amber-50/40' : ''}>
                       <td className="py-2 pr-2">
                         <div className="font-bold text-[#1E2B2A]">{r.name}</div>
-                        <div className="text-[10px] text-[#83928F]">{r.pastor}</div>
+                        <div className="text-[10px] text-[#83928F]">{r.zone}區</div>
                       </td>
                       {r.weeks.map((w) => (
                         <td key={w.week} className="py-1.5 px-1 text-center">

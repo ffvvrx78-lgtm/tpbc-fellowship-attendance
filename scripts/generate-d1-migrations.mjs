@@ -68,7 +68,7 @@ fs.writeFileSync(path.join(MIGRATIONS_DIR, '0001_schema.sql'), schemaSql, 'utf8'
 const seedLines = ['-- 匯入 32 個團契主檔（含樂齡區、婦女區、成青區、少年區）'];
 const fValues = FELLOWSHIPS_META.map(
   (f, idx) =>
-    `(${idx + 1}, ${sqlStr(f.name)}, ${sqlStr(f.zone)}, ${f.zoneOrder}, ${f.sortOrder}, ${sqlStr(f.pastor)}, ${f.isActive})`
+    `(${idx + 1}, ${sqlStr(f.name)}, ${sqlStr(f.zone)}, ${f.zoneOrder}, ${f.sortOrder}, '', ${f.isActive})`
 );
 seedLines.push(
   `INSERT INTO fellowships (id, name, zone, zone_order, sort_order, pastor, is_active) VALUES\n${fValues.join(',\n')}\nON CONFLICT(name) DO UPDATE SET zone = excluded.zone, zone_order = excluded.zone_order, sort_order = excluded.sort_order, pastor = excluded.pastor, is_active = excluded.is_active;\n`

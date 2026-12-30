@@ -61,7 +61,7 @@ app.get('/api/fellowships', (req, res) => {
   const includeInactive = req.query.includeInactive === '1';
   const rows = db
     .prepare(`
-      SELECT id, name, zone, zone_order AS zoneOrder, sort_order AS sortOrder, pastor, is_active AS isActive
+      SELECT id, name, zone, zone_order AS zoneOrder, sort_order AS sortOrder, is_active AS isActive
       FROM fellowships
       ${includeInactive ? '' : 'WHERE is_active = 1'}
       ORDER BY sort_order ASC
@@ -123,7 +123,7 @@ app.post('/api/attendance', (req, res) => {
   const cleanNote = String(note || '').trim().slice(0, 80);
 
   const fellowship = db
-    .prepare('SELECT id, name, zone, pastor FROM fellowships WHERE id = ?')
+    .prepare('SELECT id, name, zone FROM fellowships WHERE id = ?')
     .get(fid);
   if (!fellowship) {
     return res.status(404).json({ error: '找不到指定團契' });

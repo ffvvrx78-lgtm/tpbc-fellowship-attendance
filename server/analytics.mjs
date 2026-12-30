@@ -14,7 +14,7 @@ function round1(val) {
 export function getFellowshipMonthState(fellowshipId, year, month) {
   const db = getDb();
   const fellowship = db
-    .prepare('SELECT id, name, zone, pastor, is_active FROM fellowships WHERE id = ?')
+    .prepare('SELECT id, name, zone, is_active FROM fellowships WHERE id = ?')
     .get(fellowshipId);
 
   if (!fellowship) return null;
@@ -250,7 +250,7 @@ export function getPublicStats({ fellowshipId = null, year = null } = {}) {
   let fellowshipStats = null;
   if (fellowshipId) {
     const f = db
-      .prepare('SELECT id, name, zone, pastor, is_active FROM fellowships WHERE id = ?')
+      .prepare('SELECT id, name, zone, is_active FROM fellowships WHERE id = ?')
       .get(Number(fellowshipId));
 
     if (f) {
@@ -425,7 +425,7 @@ export function getAdminAnalytics({ mode = 'yoy_25_26', zone = 'all' } = {}) {
   const db = getDb();
   const fellowships = db
     .prepare(`
-      SELECT id, name, zone, zone_order, sort_order, pastor, is_active
+      SELECT id, name, zone, zone_order, sort_order, is_active
       FROM fellowships
       ORDER BY sort_order ASC
     `)
@@ -528,7 +528,6 @@ export function getAdminAnalytics({ mode = 'yoy_25_26', zone = 'all' } = {}) {
         id: f.id,
         name: f.name,
         zone: f.zone,
-        pastor: f.pastor,
         isActive: Boolean(f.is_active),
         avg2024,
         avg2025,
@@ -612,7 +611,7 @@ export function getAdminMonthlyBoard(year, month) {
   const db = getDb();
   const fellowships = db
     .prepare(`
-      SELECT id, name, zone, pastor, sort_order
+      SELECT id, name, zone, sort_order
       FROM fellowships
       WHERE is_active = 1
       ORDER BY sort_order ASC
@@ -650,7 +649,6 @@ export function getAdminMonthlyBoard(year, month) {
       fellowshipId: f.id,
       name: f.name,
       zone: f.zone,
-      pastor: f.pastor,
       weeks,
       monthAvg: avg,
       hasAnyRecord,
@@ -669,7 +667,7 @@ export function getAdminMonthlyBoard(year, month) {
           `溫馨提示：${year}年${month}月團契出席人數將於月頭截數，並呈交執事會報告。`,
           `以下團契暫未收到本月紀錄（共 ${unreportedList.length} 團），煩請有空透過網上報數系統填寫，謝謝大家勞苦！`,
           '',
-          ...unreportedList.map((u) => `• ${u.name}（${u.pastor}）`),
+          ...unreportedList.map((u) => `• ${u.name}（${u.zone}區）`),
           '',
           '願主賜福各團契！',
         ].join('\n');
@@ -693,7 +691,7 @@ export function buildYearlyCsv(year) {
   const db = getDb();
   const fellowships = db
     .prepare(`
-      SELECT id, name, zone, pastor
+      SELECT id, name, zone
       FROM fellowships
       ORDER BY sort_order ASC
     `)
@@ -712,7 +710,7 @@ export function buildYearlyCsv(year) {
     map.set(`${r.fellowship_id}-${r.month}-${r.week}`, r);
   }
 
-  const header = ['牧區', '團契', '負責同工'];
+  const header = ['牧區', '團契'];
   for (let m = 1; m <= 12; m++) {
     for (let w = 1; w <= 5; w++) {
       header.push(`${m}月W${w}`);
@@ -732,7 +730,7 @@ export function buildYearlyCsv(year) {
   const lines = [header.map(escapeCsv).join(',')];
 
   for (const f of fellowships) {
-    const row = [f.zone, f.name, f.pastor];
+    const row = [f.zone, f.name];
     const monthAvgs = [];
     for (let m = 1; m <= 12; m++) {
       const nums = [];

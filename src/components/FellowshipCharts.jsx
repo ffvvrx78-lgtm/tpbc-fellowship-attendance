@@ -206,7 +206,7 @@ export default function FellowshipCharts({
             </div>
             <p className="text-xs text-[#6B7C79]">
               {selectedFellowship
-                ? `${selectedFellowship.zone}區 · 負責同工：${selectedFellowship.pastor}`
+                ? `${selectedFellowship.zone}區團契 · 點擊可切換其他團契`
                 : '點擊選擇團契查看專屬統計'}
             </p>
           </div>

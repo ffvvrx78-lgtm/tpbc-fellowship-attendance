@@ -45,7 +45,6 @@ const FELLOWSHIPS = FELLOWSHIPS_META.map((f, idx) => ({
   zone: f.zone,
   zoneOrder: f.zoneOrder,
   sortOrder: f.sortOrder,
-  pastor: f.pastor,
   isActive: Boolean(f.isActive),
 }));
 
@@ -223,7 +222,6 @@ function computeFellowshipMonthState(fellowshipId, year, month) {
       id: f.id,
       name: f.name,
       zone: f.zone,
-      pastor: f.pastor,
       is_active: f.isActive ? 1 : 0,
     },
     year,
@@ -684,7 +682,6 @@ export const localEngine = {
         id: f.id,
         name: f.name,
         zone: f.zone,
-        pastor: f.pastor,
         isActive: f.isActive,
         avg2024,
         avg2025,
@@ -761,7 +758,6 @@ export const localEngine = {
         fellowshipId: f.id,
         name: f.name,
         zone: f.zone,
-        pastor: f.pastor,
         weeks,
         monthAvg: avg,
         hasAnyRecord,
@@ -779,7 +775,7 @@ export const localEngine = {
             `溫馨提示：${y}年${m}月團契出席人數將於月頭截數，並呈交執事會報告。`,
             `以下團契暫未收到本月紀錄（共 ${unreportedList.length} 團），煩請有空透過網上報數系統填寫，謝謝大家勞苦！`,
             '',
-            ...unreportedList.map((u) => `• ${u.name}（${u.pastor}）`),
+            ...unreportedList.map((u) => `• ${u.name}（${u.zone}區）`),
             '',
             '願主賜福各團契！',
           ].join('\n');
@@ -828,7 +824,7 @@ export const localEngine = {
     checkAdminAuth();
     const y = Number(year);
     const map = getAllRecordsMap();
-    const header = ['牧區', '團契', '負責同工'];
+    const header = ['牧區', '團契'];
     for (let m = 1; m <= 12; m++) {
       for (let w = 1; w <= 5; w++) header.push(`${m}月W${w}`);
       header.push(`${m}月平均`);
@@ -843,7 +839,7 @@ export const localEngine = {
 
     const lines = [header.map(escapeCsv).join(',')];
     for (const f of FELLOWSHIPS) {
-      const row = [f.zone, f.name, f.pastor];
+      const row = [f.zone, f.name];
       const monthAvgs = [];
       for (let m = 1; m <= 12; m++) {
         const nums = [];

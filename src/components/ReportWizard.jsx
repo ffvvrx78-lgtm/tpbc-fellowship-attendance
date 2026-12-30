@@ -419,7 +419,7 @@ export default function ReportWizard({
                   </span>
                 </div>
                 <div className="text-xs text-[#738481] mt-0.5">
-                  負責同工：{selectedFellowship.pastor || '教牧同工'}
+                  {selectedFellowship.zone}區團契
                   {monthState?.consecutiveMonths > 0 && (
                     <span className="ml-2 text-[#C87A1E] font-semibold">
                       · 🔥 連續記錄 {monthState.consecutiveMonths} 個月

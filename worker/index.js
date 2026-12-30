@@ -133,7 +133,7 @@ async function requireAdmin(request, env) {
 
 async function getFellowshipMonthState(db, fellowshipId, year, month) {
   const fellowship = await db
-    .prepare('SELECT id, name, zone, pastor, is_active FROM fellowships WHERE id = ?')
+    .prepare('SELECT id, name, zone, is_active FROM fellowships WHERE id = ?')
     .bind(fellowshipId)
     .first();
   if (!fellowship) return null;
@@ -338,7 +338,7 @@ async function getPublicStats(db, { fellowshipId = null, year = null } = {}) {
   let fellowshipStats = null;
   if (fellowshipId) {
     const f = await db
-      .prepare('SELECT id, name, zone, pastor, is_active FROM fellowships WHERE id = ?')
+      .prepare('SELECT id, name, zone, is_active FROM fellowships WHERE id = ?')
       .bind(Number(fellowshipId))
       .first();
 
@@ -502,7 +502,7 @@ async function getAdminAnalytics(db, { mode = 'yoy_25_26', zone = 'all' } = {}) 
   const [fRes, mRes] = await Promise.all([
     db
       .prepare(
-        `SELECT id, name, zone, zone_order, sort_order, pastor, is_active
+        `SELECT id, name, zone, zone_order, sort_order, is_active
          FROM fellowships
          ORDER BY sort_order ASC`
       )
@@ -589,7 +589,6 @@ async function getAdminAnalytics(db, { mode = 'yoy_25_26', zone = 'all' } = {}) 
         id: f.id,
         name: f.name,
         zone: f.zone,
-        pastor: f.pastor,
         isActive: Boolean(f.is_active),
         avg2024,
         avg2025,
@@ -648,7 +647,7 @@ async function getAdminMonthlyBoard(db, year, month) {
   const [fRes, recRes] = await Promise.all([
     db
       .prepare(
-        `SELECT id, name, zone, pastor, sort_order
+        `SELECT id, name, zone, sort_order
          FROM fellowships
          WHERE is_active = 1
          ORDER BY sort_order ASC`
@@ -685,7 +684,6 @@ async function getAdminMonthlyBoard(db, year, month) {
       fellowshipId: f.id,
       name: f.name,
       zone: f.zone,
-      pastor: f.pastor,
       weeks,
       monthAvg: avg,
       hasAnyRecord,
@@ -703,7 +701,7 @@ async function getAdminMonthlyBoard(db, year, month) {
           `溫馨提示：${year}年${month}月團契出席人數將於月頭截數，並呈交執事會報告。`,
           `以下團契暫未收到本月紀錄（共 ${unreportedList.length} 團），煩請有空透過網上報數系統填寫，謝謝大家勞苦！`,
           '',
-          ...unreportedList.map((u) => `• ${u.name}（${u.pastor}）`),
+          ...unreportedList.map((u) => `• ${u.name}（${u.zone}區）`),
           '',
           '願主賜福各團契！',
         ].join('\n');
@@ -722,7 +720,7 @@ async function getAdminMonthlyBoard(db, year, month) {
 
 async function buildYearlyCsv(db, year) {
   const [fRes, recRes] = await Promise.all([
-    db.prepare('SELECT id, name, zone, pastor FROM fellowships ORDER BY sort_order ASC').all(),
+    db.prepare('SELECT id, name, zone FROM fellowships ORDER BY sort_order ASC').all(),
     db
       .prepare('SELECT fellowship_id, month, week, count, status, note FROM attendance_records WHERE year = ?')
       .bind(year)
@@ -734,7 +732,7 @@ async function buildYearlyCsv(db, year) {
     map.set(`${r.fellowship_id}-${r.month}-${r.week}`, r);
   }
 
-  const header = ['牧區', '團契', '負責同工'];
+  const header = ['牧區', '團契'];
   for (let m = 1; m <= 12; m++) {
     for (let w = 1; w <= 5; w++) header.push(`${m}月W${w}`);
     header.push(`${m}月平均`);
@@ -749,7 +747,7 @@ async function buildYearlyCsv(db, year) {
 
   const lines = [header.map(escapeCsv).join(',')];
   for (const f of fRes.results || []) {
-    const row = [f.zone, f.name, f.pastor];
+    const row = [f.zone, f.name];
     const monthAvgs = [];
     for (let m = 1; m <= 12; m++) {
       const nums = [];
@@ -806,7 +804,7 @@ export default {
       if (method === 'GET' && pathname === '/api/fellowships') {
         const includeInactive = searchParams.get('includeInactive') === '1';
         const res = await env.DB.prepare(
-          `SELECT id, name, zone, zone_order AS zoneOrder, sort_order AS sortOrder, pastor, is_active AS isActive
+          `SELECT id, name, zone, zone_order AS zoneOrder, sort_order AS sortOrder, is_active AS isActive
            FROM fellowships
            ${includeInactive ? '' : 'WHERE is_active = 1'}
            ORDER BY sort_order ASC`
@@ -864,7 +862,7 @@ export default {
         }
         const cleanNote = String(note || '').trim().slice(0, 80);
 
-        const fellowship = await env.DB.prepare('SELECT id, name, zone, pastor FROM fellowships WHERE id = ?')
+        const fellowship = await env.DB.prepare('SELECT id, name, zone FROM fellowships WHERE id = ?')
           .bind(fid)
           .first();
         if (!fellowship) return jsonResponse({ error: '找不到指定團契' }, 404);

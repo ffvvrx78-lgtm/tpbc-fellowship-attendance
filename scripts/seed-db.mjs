@@ -33,7 +33,7 @@ export function seedDatabase({ forceReset = false } = {}) {
   db.exec('BEGIN');
   try {
     for (const f of FELLOWSHIPS_META) {
-      upsertFellowship.run(f.name, f.zone, f.zoneOrder, f.sortOrder, f.pastor, f.isActive);
+      upsertFellowship.run(f.name, f.zone, f.zoneOrder, f.sortOrder, '', f.isActive);
     }
 
     const idRows = db.prepare('SELECT id, name FROM fellowships').all();
