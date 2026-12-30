@@ -399,7 +399,7 @@ export default function ReportWizard({
                       {selectedFellowship ? `目前：${selectedFellowship.name} · 點按更換` : '點按開啟團契選單'}
                     </div>
                     <div className="text-[16px] sm:text-[17px] font-bold tracking-wide truncate">
-                      {selectedFellowship ? '選擇或更換其他團契' : '請選擇你的團契'}
+                      {selectedFellowship ? '更換其他團契' : '請選擇你的團契'}
                     </div>
                   </div>
                 </div>

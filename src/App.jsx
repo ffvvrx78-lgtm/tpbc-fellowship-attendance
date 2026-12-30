@@ -67,20 +67,16 @@ export default function App() {
 
   return (
     <div className="min-h-[100dvh] flex flex-col bg-[#FAF8F4]">
-      {/* 頂部簡潔教堂品牌導航列 */}
+      {/* 頂部簡潔教堂品牌導航列（維持穩定寬度，切換分頁時不跳動、不換行） */}
       <header className="sticky top-0 z-30 bg-[#FAF8F4]/90 backdrop-blur-md border-b border-[#EAE4D8]">
-        <div
-          className={`mx-auto px-4 h-14 flex items-center justify-between transition-all ${
-            isWideTab ? 'max-w-[920px]' : 'max-w-[520px]'
-          }`}
-        >
+        <div className="mx-auto px-4 h-14 max-w-[920px] flex items-center justify-between gap-2">
           <button
             type="button"
             onClick={() => setActiveTab('report')}
-            className="flex items-center gap-2.5 text-left"
+            className="flex items-center gap-2.5 text-left shrink-0"
           >
-            {/* 簡約溫暖十字鴿子標誌 */}
-            <div className="w-9 h-9 rounded-xl bg-gradient-to-br from-[#1F6E5C] to-[#2B8A74] flex items-center justify-center shadow-xs">
+            {/* 簡約溫暖十字標誌 */}
+            <div className="w-9 h-9 rounded-xl bg-gradient-to-br from-[#1F6E5C] to-[#2B8A74] flex items-center justify-center shadow-xs shrink-0">
               <svg className="w-5 h-5 text-amber-200" viewBox="0 0 24 24" fill="none">
                 <path
                   d="M12 3v18M6.5 9.5h11"
@@ -90,7 +86,7 @@ export default function App() {
                 />
               </svg>
             </div>
-            <div>
+            <div className="whitespace-nowrap">
               <div className="text-[15px] font-extrabold text-[#1E2B2A] leading-tight tracking-tight">
                 大埔浸信會
               </div>
@@ -101,7 +97,7 @@ export default function App() {
           </button>
 
           {/* 桌面版橫向分頁切換（PC 大畫面更順手） */}
-          <nav className="hidden sm:flex items-center gap-1 bg-[#F2EFE8] p-1 rounded-2xl">
+          <nav className="hidden sm:flex items-center gap-1 bg-[#F2EFE8] p-1 rounded-2xl shrink-0">
             {[
               { id: 'report', label: '快速報數', icon: ClipboardCheck },
               { id: 'fellowship', label: '團契圖表', icon: TrendingUp },
@@ -114,13 +110,13 @@ export default function App() {
                   key={item.id}
                   type="button"
                   onClick={() => setActiveTab(item.id)}
-                  className={`px-3.5 py-1.5 rounded-xl text-xs font-bold flex items-center gap-1.5 transition ${
+                  className={`px-3.5 py-1.5 rounded-xl text-xs font-bold flex items-center gap-1.5 whitespace-nowrap transition ${
                     active
                       ? 'bg-white text-[#1F6E5C] shadow-2xs'
                       : 'text-[#5C6E6B] hover:text-[#1E2B2A]'
                   }`}
                 >
-                  <Icon className="w-3.5 h-3.5" />
+                  <Icon className="w-3.5 h-3.5 shrink-0" />
                   <span>{item.label}</span>
                 </button>
               );
