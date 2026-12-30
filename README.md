@@ -18,14 +18,23 @@
 4. **已預先匯入三年完整歷史數據庫**
    - SQLite 數據庫（`data/church_attendance.db`）已完整匯入 **2024、2025、2026 三年共 32 個團契、2,545 筆每週出席紀錄**（含線上表格最新 26 年 11–12 月更新）。
 
-## 啟動方式
+## Cloudflare Workers + D1 雲端多人同步版（正式推薦）
+
+本專案已整合 **Cloudflare Workers + Workers Static Assets + Cloudflare D1（亞太區雲端 SQLite）**，所有團長透過手機提交的報數都會即時寫入同一個雲端資料庫並同步更新圖表：
+- **線上正式網址**：https://tpbc-fellowship-attendance.ffvvrx78.workers.dev
+- **設定與程式碼**：`cloudflare.config.ts`、`worker/index.js`、`migrations/0001_schema.sql`、`migrations/0002_seed_historical.sql`
+- **常用指令**：
+  - `npm run cf:dev`：本機預覽 Workers + D1
+  - `npm run cf:deploy`：建置並正式發佈至 Cloudflare
+
+## 本地伺服器啟動方式
 
 ```bash
 # 1. 安裝依賴（初次執行）
 npm install
 
-# 2. 建置前端並啟動伺服器
-npm run build
+# 2. 建置本地前端並啟動 Node + SQLite 伺服器
+npm run build:local
 npm start
 ```
 
