@@ -20,9 +20,11 @@ import {
   BarChart3,
   Table2,
   Settings,
+  FileSpreadsheet,
 } from 'lucide-react';
 import { api, getStoredAdminToken, setStoredAdminToken } from '../api.js';
 import ResponsiveChart from './ResponsiveChart.jsx';
+import SheetSyncPanel from './SheetSyncPanel.jsx';
 
 export default function AdminPanel({ onClose }) {
   const [authed, setAuthed] = useState(Boolean(getStoredAdminToken()));
@@ -391,12 +393,13 @@ export default function AdminPanel({ onClose }) {
         </button>
       </div>
 
-      {/* 管理員四個子頁籤 */}
+      {/* 管理員五個子頁籤 */}
       <div className="flex flex-wrap gap-1.5">
         {[
           { id: 'insights', label: '增長 / 縮減分析', icon: BarChart3 },
           { id: 'matrix', label: '全體團契矩陣', icon: Table2 },
           { id: 'board', label: '截數監察補錄', icon: ClipboardList },
+          { id: 'sync', label: '線上表格同步', icon: FileSpreadsheet },
           { id: 'settings', label: '匯出與設定', icon: Settings },
         ].map((t) => {
           const Icon = t.icon;
@@ -901,7 +904,17 @@ export default function AdminPanel({ onClose }) {
         </div>
       )}
 
-      {/* ================= 子頁 4：執事會報表匯出與管理員密碼設定 ================= */}
+      {/* ================= 子頁 4：同步線上 Google 試算表 ================= */}
+      {tab === 'sync' && (
+        <SheetSyncPanel
+          onSynced={() => {
+            loadAnalytics();
+            if (boardData) loadBoard();
+          }}
+        />
+      )}
+
+      {/* ================= 子頁 5：執事會報表匯出與管理員密碼設定 ================= */}
       {tab === 'settings' && (
         <div className="space-y-4">
           <div className="bg-white rounded-[24px] p-5 border border-[#E8E3D9] space-y-3">
@@ -912,8 +925,8 @@ export default function AdminPanel({ onClose }) {
             <p className="text-xs text-[#6B7C79] leading-relaxed">
               可直接於 Microsoft Excel 或 Google Sheets 開啟，包含 1–12 月第 1–5 週及每月平均、全年平均，方便呈交執事會報告。
             </p>
-            <div className="grid grid-cols-3 gap-2 pt-1">
-              {[2024, 2025, 2026].map((y) => (
+            <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 pt-1">
+              {[2024, 2025, 2026, 2027].map((y) => (
                 <button
                   key={y}
                   type="button"

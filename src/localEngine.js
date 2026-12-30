@@ -877,6 +877,21 @@ export const localEngine = {
     return { ok: true };
   },
 
+  async adminGetSheetTabs() {
+    checkAdminAuth();
+    throw new Error('線上 Google 表格即時同步需要雲端後端支援，請使用 Cloudflare 雲端正式版網址操作。');
+  },
+
+  async adminPreviewSheetSync() {
+    checkAdminAuth();
+    throw new Error('線上 Google 表格即時同步需要雲端後端支援，請使用 Cloudflare 雲端正式版網址操作。');
+  },
+
+  async adminApplySheetSync() {
+    checkAdminAuth();
+    throw new Error('線上 Google 表格即時同步需要雲端後端支援，請使用 Cloudflare 雲端正式版網址操作。');
+  },
+
   async downloadAdminCsv(year) {
     checkAdminAuth();
     const y = Number(year);

@@ -5,6 +5,13 @@ import {
   parseLockOverrides,
   evaluateMonthLock,
 } from '../shared/monthLock.mjs';
+import {
+  DEFAULT_SHEET_URL,
+  SHEET_URL_SETTINGS_KEY,
+  fetchGoogleSheetTabs,
+  fetchAndParseSheetMonth,
+  computeSyncDiff,
+} from '../shared/sheetSync.mjs';
 
 const ZONES = ['樂齡', '婦女', '成青', '少年'];
 const PASSCODE_SALT = 'tpbc-fellowship-2026-salt';
@@ -1113,7 +1120,155 @@ export default {
         return jsonResponse({ ok: true });
       }
 
-      // 12. GET /api/admin/export-csv
+      // 13. GET /api/admin/sheet-sync/tabs（讀取公開 Google 試算表可見月份工作表清單，免 API Key）
+      if (method === 'GET' && pathname === '/api/admin/sheet-sync/tabs') {
+        const denied = await requireAdmin(request, env);
+        if (denied) return denied;
+        const storedUrl = (await getSetting(env.DB, SHEET_URL_SETTINGS_KEY)) || DEFAULT_SHEET_URL;
+        const targetUrl = (searchParams.get('url') || '').trim() || storedUrl;
+        try {
+          const { sheetId, tabs } = await fetchGoogleSheetTabs(targetUrl);
+          return jsonResponse({ ok: true, sheetUrl: targetUrl, storedUrl, sheetId, tabs });
+        } catch (err) {
+          return jsonResponse(
+            { error: err instanceof Error ? err.message : '讀取線上試算表工作表清單失敗' },
+            400
+          );
+        }
+      }
+
+      // 14. POST /api/admin/sheet-sync/preview（預覽線上試算表與雲端資料庫差異，不寫入）
+      if (method === 'POST' && pathname === '/api/admin/sheet-sync/preview') {
+        const denied = await requireAdmin(request, env);
+        if (denied) return denied;
+        const body = await request.json().catch(() => ({}));
+        const storedUrl = (await getSetting(env.DB, SHEET_URL_SETTINGS_KEY)) || DEFAULT_SHEET_URL;
+        const targetUrl = String(body.sheetUrl || '').trim() || storedUrl;
+        try {
+          const fRes = await env.DB.prepare('SELECT id, name, zone FROM fellowships ORDER BY sort_order ASC').all();
+          const parsed = await fetchAndParseSheetMonth({
+            sheetUrlOrId: targetUrl,
+            gid: body.gid ? String(body.gid) : null,
+            sheetName: body.sheetName ? String(body.sheetName) : null,
+            year: body.year,
+            month: body.month,
+            fellowships: fRes.results || [],
+          });
+
+          const existingRes = await env.DB.prepare(
+            'SELECT fellowship_id, week, count, status, note FROM attendance_records WHERE year = ? AND month = ?'
+          )
+            .bind(parsed.year, parsed.month)
+            .all();
+
+          const existingMap = new Map();
+          for (const r of existingRes.results || []) {
+            existingMap.set(`${r.fellowship_id}-${r.week}`, r);
+          }
+
+          const diff = computeSyncDiff(parsed.parsedRecords, existingMap);
+          return jsonResponse({
+            ok: true,
+            sheetUrl: targetUrl,
+            sheetId: parsed.sheetId,
+            usedMethod: parsed.usedMethod,
+            year: parsed.year,
+            month: parsed.month,
+            unmatchedNames: parsed.unmatchedNames,
+            ...diff,
+          });
+        } catch (err) {
+          return jsonResponse(
+            { error: err instanceof Error ? err.message : '解析線上試算表失敗' },
+            400
+          );
+        }
+      }
+
+      // 15. POST /api/admin/sheet-sync/apply（將線上試算表數據批次寫入雲端 D1）
+      if (method === 'POST' && pathname === '/api/admin/sheet-sync/apply') {
+        const denied = await requireAdmin(request, env);
+        if (denied) return denied;
+        const body = await request.json().catch(() => ({}));
+        const mode = body.mode === 'overwrite' ? 'overwrite' : 'fill_missing';
+        const storedUrl = (await getSetting(env.DB, SHEET_URL_SETTINGS_KEY)) || DEFAULT_SHEET_URL;
+        const targetUrl = String(body.sheetUrl || '').trim() || storedUrl;
+
+        try {
+          const fRes = await env.DB.prepare('SELECT id, name, zone FROM fellowships ORDER BY sort_order ASC').all();
+          const parsed = await fetchAndParseSheetMonth({
+            sheetUrlOrId: targetUrl,
+            gid: body.gid ? String(body.gid) : null,
+            sheetName: body.sheetName ? String(body.sheetName) : null,
+            year: body.year,
+            month: body.month,
+            fellowships: fRes.results || [],
+          });
+
+          const existingRes = await env.DB.prepare(
+            'SELECT fellowship_id, week, count, status, note FROM attendance_records WHERE year = ? AND month = ?'
+          )
+            .bind(parsed.year, parsed.month)
+            .all();
+
+          const existingMap = new Map();
+          for (const r of existingRes.results || []) {
+            existingMap.set(`${r.fellowship_id}-${r.week}`, r);
+          }
+
+          const diff = computeSyncDiff(parsed.parsedRecords, existingMap);
+          const toWrite =
+            mode === 'overwrite' ? [...diff.toInsert, ...diff.conflicts] : [...diff.toInsert];
+
+          if (targetUrl !== storedUrl && body.saveSheetUrl !== false) {
+            await setSetting(env.DB, SHEET_URL_SETTINGS_KEY, targetUrl);
+          }
+
+          if (toWrite.length > 0) {
+            const upsertStmt = env.DB.prepare(
+              `INSERT INTO attendance_records (fellowship_id, year, month, week, count, status, note, source)
+               VALUES (?, ?, ?, ?, ?, ?, ?, 'gsheet_sync')
+               ON CONFLICT(fellowship_id, year, month, week) DO UPDATE SET
+                 count = excluded.count,
+                 status = excluded.status,
+                 note = excluded.note,
+                 source = 'gsheet_sync',
+                 updated_at = CURRENT_TIMESTAMP`
+            );
+            const batchStmts = toWrite.map((rec) =>
+              upsertStmt.bind(
+                rec.fellowshipId,
+                rec.year,
+                rec.month,
+                rec.week,
+                rec.count,
+                rec.status,
+                rec.note
+              )
+            );
+            await env.DB.batch(batchStmts);
+          }
+
+          return jsonResponse({
+            ok: true,
+            year: parsed.year,
+            month: parsed.month,
+            mode,
+            insertedCount: diff.toInsert.length,
+            updatedCount: mode === 'overwrite' ? diff.conflicts.length : 0,
+            skippedConflictCount: mode === 'overwrite' ? 0 : diff.conflicts.length,
+            unchangedCount: diff.unchanged.length,
+            totalWritten: toWrite.length,
+          });
+        } catch (err) {
+          return jsonResponse(
+            { error: err instanceof Error ? err.message : '寫入同步資料失敗' },
+            400
+          );
+        }
+      }
+
+      // 16. GET /api/admin/export-csv
       if (method === 'GET' && pathname === '/api/admin/export-csv') {
         const denied = await requireAdmin(request, env);
         if (denied) return denied;

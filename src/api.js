@@ -106,6 +106,25 @@ const serverApi = {
       body: JSON.stringify(payload),
     }),
 
+  adminGetSheetTabs: (url = '') =>
+    request(`/api/admin/sheet-sync/tabs${url ? `?url=${encodeURIComponent(url)}` : ''}`, {
+      headers: adminHeaders(),
+    }),
+
+  adminPreviewSheetSync: (payload) =>
+    request('/api/admin/sheet-sync/preview', {
+      method: 'POST',
+      headers: adminHeaders(),
+      body: JSON.stringify(payload),
+    }),
+
+  adminApplySheetSync: (payload) =>
+    request('/api/admin/sheet-sync/apply', {
+      method: 'POST',
+      headers: adminHeaders(),
+      body: JSON.stringify(payload),
+    }),
+
   downloadAdminCsv: async (year) => {
     const res = await fetch(`/api/admin/export-csv?year=${year}`, {
       headers: adminHeaders(),

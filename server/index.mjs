@@ -22,6 +22,13 @@ import {
 } from './analytics.mjs';
 import { seedDatabase } from '../scripts/seed-db.mjs';
 import { BLESSING_VERSES } from '../data/historical-fellowships.mjs';
+import {
+  DEFAULT_SHEET_URL,
+  SHEET_URL_SETTINGS_KEY,
+  fetchGoogleSheetTabs,
+  fetchAndParseSheetMonth,
+  computeSyncDiff,
+} from '../shared/sheetSync.mjs';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -296,6 +303,117 @@ app.put('/api/admin/records', requireAdmin, (req, res) => {
   `).run(fid, y, m, w, parsedCount, status, String(note || '').trim().slice(0, 80));
 
   res.json({ ok: true });
+});
+
+app.get('/api/admin/sheet-sync/tabs', requireAdmin, async (req, res) => {
+  const storedUrl = getSetting(SHEET_URL_SETTINGS_KEY) || DEFAULT_SHEET_URL;
+  const targetUrl = String(req.query.url || '').trim() || storedUrl;
+  try {
+    const { sheetId, tabs } = await fetchGoogleSheetTabs(targetUrl);
+    res.json({ ok: true, sheetUrl: targetUrl, storedUrl, sheetId, tabs });
+  } catch (err) {
+    res.status(400).json({ error: err.message || '讀取線上試算表工作表清單失敗' });
+  }
+});
+
+app.post('/api/admin/sheet-sync/preview', requireAdmin, async (req, res) => {
+  const body = req.body || {};
+  const storedUrl = getSetting(SHEET_URL_SETTINGS_KEY) || DEFAULT_SHEET_URL;
+  const targetUrl = String(body.sheetUrl || '').trim() || storedUrl;
+  try {
+    const fellowships = db.prepare('SELECT id, name, zone FROM fellowships ORDER BY sort_order ASC').all();
+    const parsed = await fetchAndParseSheetMonth({
+      sheetUrlOrId: targetUrl,
+      gid: body.gid ? String(body.gid) : null,
+      sheetName: body.sheetName ? String(body.sheetName) : null,
+      year: body.year,
+      month: body.month,
+      fellowships,
+    });
+    const existingRows = db
+      .prepare('SELECT fellowship_id, week, count, status, note FROM attendance_records WHERE year = ? AND month = ?')
+      .all(parsed.year, parsed.month);
+    const existingMap = new Map(existingRows.map((r) => [`${r.fellowship_id}-${r.week}`, r]));
+    const diff = computeSyncDiff(parsed.parsedRecords, existingMap);
+    res.json({
+      ok: true,
+      sheetUrl: targetUrl,
+      sheetId: parsed.sheetId,
+      usedMethod: parsed.usedMethod,
+      year: parsed.year,
+      month: parsed.month,
+      unmatchedNames: parsed.unmatchedNames,
+      ...diff,
+    });
+  } catch (err) {
+    res.status(400).json({ error: err.message || '解析線上試算表失敗' });
+  }
+});
+
+app.post('/api/admin/sheet-sync/apply', requireAdmin, async (req, res) => {
+  const body = req.body || {};
+  const mode = body.mode === 'overwrite' ? 'overwrite' : 'fill_missing';
+  const storedUrl = getSetting(SHEET_URL_SETTINGS_KEY) || DEFAULT_SHEET_URL;
+  const targetUrl = String(body.sheetUrl || '').trim() || storedUrl;
+  try {
+    const fellowships = db.prepare('SELECT id, name, zone FROM fellowships ORDER BY sort_order ASC').all();
+    const parsed = await fetchAndParseSheetMonth({
+      sheetUrlOrId: targetUrl,
+      gid: body.gid ? String(body.gid) : null,
+      sheetName: body.sheetName ? String(body.sheetName) : null,
+      year: body.year,
+      month: body.month,
+      fellowships,
+    });
+    const existingRows = db
+      .prepare('SELECT fellowship_id, week, count, status, note FROM attendance_records WHERE year = ? AND month = ?')
+      .all(parsed.year, parsed.month);
+    const existingMap = new Map(existingRows.map((r) => [`${r.fellowship_id}-${r.week}`, r]));
+    const diff = computeSyncDiff(parsed.parsedRecords, existingMap);
+    const toWrite =
+      mode === 'overwrite' ? [...diff.toInsert, ...diff.conflicts] : [...diff.toInsert];
+
+    if (targetUrl !== storedUrl && body.saveSheetUrl !== false) {
+      setSetting(SHEET_URL_SETTINGS_KEY, targetUrl);
+    }
+
+    if (toWrite.length > 0) {
+      const stmt = db.prepare(`
+        INSERT INTO attendance_records (fellowship_id, year, month, week, count, status, note, source)
+        VALUES (?, ?, ?, ?, ?, ?, ?, 'gsheet_sync')
+        ON CONFLICT(fellowship_id, year, month, week) DO UPDATE SET
+          count = excluded.count,
+          status = excluded.status,
+          note = excluded.note,
+          source = 'gsheet_sync',
+          updated_at = CURRENT_TIMESTAMP
+      `);
+      db.exec('BEGIN');
+      try {
+        for (const rec of toWrite) {
+          stmt.run(rec.fellowshipId, rec.year, rec.month, rec.week, rec.count, rec.status, rec.note);
+        }
+        db.exec('COMMIT');
+      } catch (e) {
+        db.exec('ROLLBACK');
+        throw e;
+      }
+    }
+
+    res.json({
+      ok: true,
+      year: parsed.year,
+      month: parsed.month,
+      mode,
+      insertedCount: diff.toInsert.length,
+      updatedCount: mode === 'overwrite' ? diff.conflicts.length : 0,
+      skippedConflictCount: mode === 'overwrite' ? 0 : diff.conflicts.length,
+      unchangedCount: diff.unchanged.length,
+      totalWritten: toWrite.length,
+    });
+  } catch (err) {
+    res.status(400).json({ error: err.message || '寫入同步資料失敗' });
+  }
 });
 
 app.get('/api/admin/export-csv', requireAdmin, (req, res) => {
