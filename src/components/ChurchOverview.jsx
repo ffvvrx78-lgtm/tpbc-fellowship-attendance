@@ -19,16 +19,19 @@ const ZONE_PALETTE = {
 
 export default function ChurchOverview() {
   const [stats, setStats] = useState(null);
-  const [selectedYear, setSelectedYear] = useState(2026);
+  const [selectedYear, setSelectedYear] = useState(null);
   const [loading, setLoading] = useState(true);
 
   useEffect(() => {
     let cancelled = false;
     setLoading(true);
     api
-      .getPublicStats({ year: selectedYear })
+      .getPublicStats(selectedYear ? { year: selectedYear } : {})
       .then((data) => {
-        if (!cancelled) setStats(data);
+        if (!cancelled) {
+          setStats(data);
+          if (!selectedYear && data?.targetYear) setSelectedYear(data.targetYear);
+        }
       })
       .catch(console.error)
       .finally(() => {
@@ -49,6 +52,11 @@ export default function ChurchOverview() {
   }
 
   const availableYears = stats?.availableYears || [2024, 2025, 2026];
+  const displayYear = stats?.targetYear || selectedYear || availableYears[availableYears.length - 1];
+  const yearSpanLabel =
+    availableYears.length > 1
+      ? `${availableYears[0]}–${availableYears[availableYears.length - 1]}`
+      : String(displayYear);
   const community = stats?.community || {};
   const series = stats?.churchMonthlySeries || [];
   // 排除尚未截數的過少數據月份以免視覺突然掉落誤導大眾，或於 tooltip 溫馨標註
@@ -101,7 +109,8 @@ export default function ChurchOverview() {
         ticks: { maxRotation: 0, autoSkip: true, maxTicksLimit: 7, font: { size: 11 } },
       },
       y: {
-        suggestedMin: 500,
+        beginAtZero: false,
+        grace: '10%',
         grid: { color: '#F0ECE4' },
         ticks: { font: { size: 11 } },
       },
@@ -181,22 +190,22 @@ export default function ChurchOverview() {
             每一個數字背後都是一張笑臉與一段生命同行。感謝各團長與同工忠心牧養！
           </p>
 
-          <div className="grid grid-cols-3 gap-2.5 mt-4">
-            <div className="bg-white/12 backdrop-blur-xs rounded-2xl p-3">
-              <div className="text-[11px] text-white/75">三年累計人次</div>
-              <div className="text-lg font-extrabold font-num mt-0.5">
+          <div className="grid grid-cols-3 gap-2 mt-4">
+            <div className="bg-white/12 backdrop-blur-xs rounded-2xl p-2.5 sm:p-3">
+              <div className="text-[11px] text-white/75">歷年累計人次</div>
+              <div className="text-base sm:text-lg font-extrabold font-num mt-0.5 whitespace-nowrap">
                 {(community.totalPersonTimes || 0).toLocaleString()}
               </div>
             </div>
-            <div className="bg-white/12 backdrop-blur-xs rounded-2xl p-3">
-              <div className="text-[11px] text-white/75">三年聚會次數</div>
-              <div className="text-lg font-extrabold font-num mt-0.5">
+            <div className="bg-white/12 backdrop-blur-xs rounded-2xl p-2.5 sm:p-3">
+              <div className="text-[11px] text-white/75">歷年聚會次數</div>
+              <div className="text-base sm:text-lg font-extrabold font-num mt-0.5 whitespace-nowrap">
                 {(community.totalGatherings || 0).toLocaleString()}
               </div>
             </div>
-            <div className="bg-white/12 backdrop-blur-xs rounded-2xl p-3">
+            <div className="bg-white/12 backdrop-blur-xs rounded-2xl p-2.5 sm:p-3">
               <div className="text-[11px] text-white/75">活躍團契</div>
-              <div className="text-lg font-extrabold font-num mt-0.5">
+              <div className="text-base sm:text-lg font-extrabold font-num mt-0.5 whitespace-nowrap">
                 {community.activeFellowships || 31} 團
               </div>
             </div>
@@ -226,40 +235,46 @@ export default function ChurchOverview() {
 
       {/* 圖表區 */}
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
-        {/* 全教會 2024–2026 三年總趨勢折線圖 */}
+        {/* 全教會歷年總趨勢折線圖 */}
         <div className="min-w-0 overflow-hidden bg-white rounded-[26px] p-5 border border-[#E8E3D9] shadow-2xs">
           <div className="mb-3">
             <h3 className="text-[16px] font-extrabold text-[#1E2B2A] flex items-center gap-1.5">
               <Church className="w-4 h-4 text-[#1F6E5C]" />
-              <span>全教會三年團契總趨勢</span>
+              <span>全教會歷年團契總趨勢</span>
             </h3>
             <p className="text-xs text-[#738481] mt-0.5">
-              2024–2026 年每月平均總出席人數走勢（已報齊月份）
+              {yearSpanLabel} 年每月平均總出席人數走勢（已報齊月份）
             </p>
           </div>
-          <ResponsiveChart type="line" data={churchTrendData} options={churchTrendOptions} height={220} />
+          {chartSeries.length > 0 ? (
+            <ResponsiveChart type="line" data={churchTrendData} options={churchTrendOptions} height={220} />
+          ) : (
+            <div className="h-[220px] flex items-center justify-center text-xs text-[#8A9A97]">
+              暫未有已截數月份走勢
+            </div>
+          )}
         </div>
 
         {/* 四大牧區月度棒形圖 */}
         <div className="min-w-0 overflow-hidden bg-white rounded-[26px] p-5 border border-[#E8E3D9] shadow-2xs">
-          <div className="flex items-center justify-between gap-2 mb-3">
+          <div className="flex flex-wrap items-center justify-between gap-2 mb-3">
             <div>
               <h3 className="text-[16px] font-extrabold text-[#1E2B2A] flex items-center gap-1.5">
                 <Layers className="w-4 h-4 text-[#D98A2B]" />
                 <span>四大牧區各月分佈</span>
               </h3>
               <p className="text-xs text-[#738481] mt-0.5">
-                {selectedYear}年樂齡、婦女、成青、少年區平均人數
+                {displayYear}年樂齡、婦女、成青、少年區平均人數
               </p>
             </div>
-            <div className="flex bg-[#F4F1EA] p-0.5 rounded-xl shrink-0">
-              {availableYears.slice(-3).map((y) => (
+            <div className="flex flex-wrap bg-[#F4F1EA] p-0.5 rounded-xl shrink-0">
+              {availableYears.map((y) => (
                 <button
                   key={y}
                   type="button"
                   onClick={() => setSelectedYear(y)}
                   className={`px-2 py-1 rounded-lg text-[11px] font-bold font-num transition ${
-                    selectedYear === y
+                    displayYear === y
                       ? 'bg-white text-[#1F6E5C] shadow-2xs'
                       : 'text-[#6A7B78]'
                   }`}
@@ -277,36 +292,44 @@ export default function ChurchOverview() {
       <div className="bg-white rounded-[26px] p-5 border border-[#E8E3D9] shadow-2xs">
         <h3 className="text-[16px] font-extrabold text-[#1E2B2A] flex items-center gap-1.5 mb-4">
           <HeartHandshake className="w-4 h-4 text-[#1F6E5C]" />
-          <span>{selectedYear} 年各年齡層牧區同行概覽</span>
+          <span>{displayYear} 年各年齡層牧區同行概覽</span>
         </h3>
         <div className="grid grid-cols-1 sm:grid-cols-2 gap-5 items-center">
           <div className="max-w-[220px] mx-auto w-full">
-            <ResponsiveChart
-              type="doughnut"
-              data={doughnutData}
-              height={190}
-              options={{
-                cutout: '64%',
-                plugins: { legend: { display: false } },
-              }}
-            />
+            {zoneAvgs.some((z) => z.avg > 0) ? (
+              <ResponsiveChart
+                type="doughnut"
+                data={doughnutData}
+                height={190}
+                options={{
+                  cutout: '64%',
+                  plugins: { legend: { display: false } },
+                }}
+              />
+            ) : (
+              <div className="h-[190px] flex items-center justify-center text-xs text-[#8A9A97]">
+                本年度暫無牧區數據
+              </div>
+            )}
           </div>
           <div className="grid grid-cols-2 gap-2.5">
             {zoneAvgs.map((z) => (
               <div
                 key={z.zone}
-                className="p-3.5 rounded-2xl bg-[#FAF8F4] border border-[#EAE5DC]"
+                className="p-3 sm:p-3.5 rounded-2xl bg-[#FAF8F4] border border-[#EAE5DC] min-w-0"
               >
                 <div className="flex items-center gap-1.5 text-xs font-bold text-[#4C5F5C]">
                   <span
-                    className="w-2.5 h-2.5 rounded-full"
+                    className="w-2.5 h-2.5 rounded-full shrink-0"
                     style={{ backgroundColor: ZONE_PALETTE[z.zone] }}
                   />
                   <span>{z.zone}區</span>
                 </div>
-                <div className="mt-1.5 text-xl font-extrabold font-num text-[#1E2B2A]">
+                <div className="mt-1.5 text-lg sm:text-xl font-extrabold font-num text-[#1E2B2A] whitespace-nowrap">
                   {z.avg}
-                  <span className="text-xs font-semibold text-[#7A8C89] ml-0.5">人/月</span>
+                  <span className="text-[11px] sm:text-xs font-semibold text-[#7A8C89] ml-0.5">
+                    人/月
+                  </span>
                 </div>
               </div>
             ))}

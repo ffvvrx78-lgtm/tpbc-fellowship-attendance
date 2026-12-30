@@ -108,10 +108,14 @@ export default function SheetSyncPanel({ onSynced }) {
         saveSheetUrl: true,
       });
       setApplyResult(res);
-      // 同步完成後自動重新整理差異預覽，確認已對齊
-      const refreshed = await api.adminPreviewSheetSync(buildRequestPayload());
-      setPreview(refreshed);
       onSynced?.();
+      // 同步成功後嘗試重新整理預覽（若重新整理失敗不影響已寫入結果）
+      try {
+        const refreshed = await api.adminPreviewSheetSync(buildRequestPayload());
+        setPreview(refreshed);
+      } catch {
+        setPreview(null);
+      }
     } catch (err) {
       setErrorMsg(err.message || '寫入同步資料失敗');
     } finally {
@@ -152,16 +156,16 @@ export default function SheetSyncPanel({ onSynced }) {
 
         {/* Google 試算表連結 */}
         <div className="space-y-1.5">
-          <div className="flex items-center justify-between">
+          <div className="flex items-center justify-between gap-2">
             <label className="text-xs font-bold text-[#4C5F5C]">
               線上試算表連結（須設為「知道連結的使用者可檢視」）
             </label>
-            {sheetUrl && (
+            {/^https:\/\//i.test(sheetUrl) && (
               <a
                 href={sheetUrl}
                 target="_blank"
                 rel="noopener noreferrer"
-                className="text-[11px] font-bold text-[#1F6E5C] hover:underline inline-flex items-center gap-0.5"
+                className="text-[11px] font-bold text-[#1F6E5C] hover:underline inline-flex items-center gap-0.5 whitespace-nowrap shrink-0"
               >
                 <span>開啟表格</span>
                 <ExternalLink className="w-3 h-3" />
@@ -174,13 +178,13 @@ export default function SheetSyncPanel({ onSynced }) {
               value={sheetUrl}
               onChange={(e) => setSheetUrl(e.target.value)}
               placeholder="貼上 Google 試算表連結"
-              className="flex-1 min-w-0 h-10 px-3 rounded-xl bg-[#F6F3EC] text-xs text-[#1E2B2A] border border-transparent focus:border-[#1F6E5C] focus:bg-white focus:outline-none"
+              className="flex-1 min-w-0 h-11 px-3 rounded-xl bg-[#F6F3EC] text-[16px] sm:text-xs text-[#1E2B2A] border border-transparent focus:border-[#1F6E5C] focus:bg-white focus:outline-none"
             />
             <button
               type="button"
               disabled={loadingTabs}
               onClick={() => loadTabs(sheetUrl)}
-              className="px-3 h-10 rounded-xl bg-[#F4F1EA] hover:bg-[#E8E3D9] text-[#1E2B2A] text-xs font-bold flex items-center gap-1 shrink-0 transition active:scale-95 disabled:opacity-50"
+              className="px-3 h-11 rounded-xl bg-[#F4F1EA] hover:bg-[#E8E3D9] text-[#1E2B2A] text-xs font-bold flex items-center gap-1 shrink-0 whitespace-nowrap transition active:scale-95 disabled:opacity-50"
             >
               <RefreshCw className={`w-3.5 h-3.5 ${loadingTabs ? 'animate-spin' : ''}`} />
               <span>偵測分頁</span>
@@ -216,8 +220,8 @@ export default function SheetSyncPanel({ onSynced }) {
                   setManualSheetName(e.target.value);
                   setPreview(null);
                 }}
-                placeholder="輸入工作表完整名稱（例如：26年11月）"
-                className="w-full h-11 px-3.5 rounded-xl bg-[#F6F3EC] text-sm text-[#1E2B2A] border border-transparent focus:border-[#1F6E5C] focus:bg-white focus:outline-none"
+                placeholder="輸入工作表名稱（例：26年11月）"
+                className="w-full h-11 px-3.5 rounded-xl bg-[#F6F3EC] text-[16px] sm:text-sm text-[#1E2B2A] border border-transparent focus:border-[#1F6E5C] focus:bg-white focus:outline-none"
               />
               <p className="text-[11px] text-[#7D8E8B]">
                 提示：Google 試算表若將舊月份分頁設為隱藏，可直接輸入其分頁名稱（如 26年11月）抓取。

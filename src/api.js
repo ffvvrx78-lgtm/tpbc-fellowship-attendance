@@ -4,21 +4,30 @@ const ADMIN_TOKEN_KEY = 'tpbc_admin_token';
 export const IS_STATIC_DEMO = import.meta.env.VITE_STATIC_MODE === 'true';
 
 export function getStoredAdminToken() {
-  return sessionStorage.getItem(ADMIN_TOKEN_KEY) || '';
+  try {
+    return sessionStorage.getItem(ADMIN_TOKEN_KEY) || '';
+  } catch {
+    return '';
+  }
 }
 
 export function setStoredAdminToken(token) {
-  if (token) sessionStorage.setItem(ADMIN_TOKEN_KEY, token);
-  else sessionStorage.removeItem(ADMIN_TOKEN_KEY);
+  try {
+    if (token) sessionStorage.setItem(ADMIN_TOKEN_KEY, token);
+    else sessionStorage.removeItem(ADMIN_TOKEN_KEY);
+  } catch {
+    // 受限瀏覽環境略過
+  }
 }
 
 async function request(url, options = {}) {
+  const { headers: extraHeaders, ...restOptions } = options;
   const res = await fetch(url, {
+    ...restOptions,
     headers: {
       'Content-Type': 'application/json',
-      ...(options.headers || {}),
+      ...(extraHeaders || {}),
     },
-    ...options,
   });
 
   if (!res.ok) {

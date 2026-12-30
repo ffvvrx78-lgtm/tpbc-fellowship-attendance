@@ -28,12 +28,13 @@ const BADGE_ICONS = {
   sprout: Sprout,
 };
 
-const YEAR_COLORS = {
-  2024: { border: '#9FB3AF', bg: 'rgba(159, 179, 175, 0.25)' },
-  2025: { border: '#D98A2B', bg: 'rgba(217, 138, 43, 0.28)' },
-  2026: { border: '#1F6E5C', bg: 'rgba(31, 110, 92, 0.35)' },
-  2027: { border: '#2E7DD1', bg: 'rgba(46, 125, 209, 0.35)' },
-};
+const YEAR_PALETTE = [
+  { border: '#9FB3AF', bg: 'rgba(159, 179, 175, 0.25)' },
+  { border: '#D98A2B', bg: 'rgba(217, 138, 43, 0.28)' },
+  { border: '#1F6E5C', bg: 'rgba(31, 110, 92, 0.35)' },
+  { border: '#2E7DD1', bg: 'rgba(46, 125, 209, 0.35)' },
+  { border: '#8B5CF6', bg: 'rgba(139, 92, 246, 0.32)' },
+];
 
 export default function FellowshipCharts({
   fellowships,
@@ -45,7 +46,7 @@ export default function FellowshipCharts({
   const [loading, setLoading] = useState(false);
   const [pickerOpen, setPickerOpen] = useState(false);
   const [compareChartType, setCompareChartType] = useState('line'); // 'line' | 'bar'
-  const [selectedYear, setSelectedYear] = useState(2026);
+  const [selectedYear, setSelectedYear] = useState(null);
 
   useEffect(() => {
     if (!selectedFellowship && fellowships.length > 0) {
@@ -57,9 +58,15 @@ export default function FellowshipCharts({
     let cancelled = false;
     setLoading(true);
     api
-      .getPublicStats({ fellowshipId: selectedFellowship.id, year: selectedYear })
+      .getPublicStats({
+        fellowshipId: selectedFellowship.id,
+        ...(selectedYear ? { year: selectedYear } : {}),
+      })
       .then((data) => {
-        if (!cancelled) setStats(data);
+        if (!cancelled) {
+          setStats(data);
+          if (!selectedYear && data?.targetYear) setSelectedYear(data.targetYear);
+        }
       })
       .catch(console.error)
       .finally(() => {
@@ -72,6 +79,7 @@ export default function FellowshipCharts({
 
   const fStats = stats?.fellowshipStats;
   const availableYears = stats?.availableYears || [2024, 2025, 2026];
+  const displayYear = stats?.targetYear || selectedYear || availableYears[availableYears.length - 1];
 
   // 圖表一：近 18 次每週聚會折線圖
   const weeklyData = {
@@ -141,20 +149,25 @@ export default function FellowshipCharts({
     (y) => fStats?.threeYearOverlay?.[y]?.some((v) => v !== null)
   );
 
+  const latestOverlayYear = activeOverlayYears[activeOverlayYears.length - 1];
+  const oldestOverlayYear = activeOverlayYears[0];
+
   const threeYearData = {
     labels: monthLabels,
-    datasets: activeOverlayYears.map((y) => {
-      const style = YEAR_COLORS[y] || { border: '#1F6E5C', bg: 'rgba(31,110,92,0.35)' };
+    datasets: activeOverlayYears.map((y, idx) => {
+      const style = YEAR_PALETTE[idx % YEAR_PALETTE.length];
+      const isLatest = y === latestOverlayYear;
+      const isOldest = activeOverlayYears.length >= 3 && y === oldestOverlayYear;
       return {
         label: `${y}年`,
         data: fStats?.threeYearOverlay?.[y] || [],
         borderColor: style.border,
         backgroundColor: compareChartType === 'bar' ? style.border : style.bg,
-        borderWidth: y === 2026 ? 3 : 2,
-        borderDash: y === 2024 ? [4, 4] : [],
+        borderWidth: isLatest ? 3 : 2,
+        borderDash: isOldest ? [4, 4] : [],
         tension: 0.35,
         spanGaps: true,
-        pointRadius: y === 2026 ? 4 : 2.5,
+        pointRadius: isLatest ? 4 : 2.5,
         borderRadius: 6,
       };
     }),
@@ -188,17 +201,17 @@ export default function FellowshipCharts({
 
   return (
     <div className="space-y-4 animate-step-in">
-      {/* 團契選擇頂欄 */}
-      <div className="bg-white rounded-[24px] p-4 border border-[#E8E3D9] shadow-2xs flex items-center justify-between gap-2">
+      {/* 團契選擇頂欄（手機小螢幕上下堆疊，確保團契名稱與年份皆清晰不擠壓） */}
+      <div className="bg-white rounded-[24px] p-4 border border-[#E8E3D9] shadow-2xs flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
         <button
           type="button"
           onClick={() => setPickerOpen(true)}
-          className="flex items-center gap-3 text-left flex-1 min-w-0 group active:scale-[0.99] transition"
+          className="flex items-center gap-3 text-left w-full sm:flex-1 min-w-0 group active:scale-[0.99] transition"
         >
           <div className="w-11 h-11 rounded-2xl bg-[#1F6E5C] text-white font-extrabold text-lg flex items-center justify-center shrink-0 shadow-xs">
             {selectedFellowship ? selectedFellowship.name.slice(0, 1) : <Users className="w-5 h-5" />}
           </div>
-          <div className="min-w-0">
+          <div className="min-w-0 flex-1">
             <div className="flex items-center gap-1.5">
               <span className="text-[18px] font-extrabold text-[#1E2B2A] truncate">
                 {selectedFellowship?.name || '請選擇團契'}
@@ -213,15 +226,15 @@ export default function FellowshipCharts({
           </div>
         </button>
 
-        {/* 年份快速切換 */}
-        <div className="flex items-center gap-1 bg-[#F4F1EA] p-1 rounded-xl shrink-0">
-          {availableYears.slice(-3).map((y) => (
+        {/* 年份快速切換（顯示所有可用年份） */}
+        <div className="flex flex-wrap items-center gap-1 bg-[#F4F1EA] p-1 rounded-xl self-start sm:self-auto shrink-0">
+          {availableYears.map((y) => (
             <button
               key={y}
               type="button"
               onClick={() => setSelectedYear(y)}
               className={`px-2.5 py-1 rounded-lg text-xs font-bold font-num transition ${
-                selectedYear === y
+                displayYear === y
                   ? 'bg-white text-[#1F6E5C] shadow-2xs'
                   : 'text-[#6A7B78]'
               }`}
@@ -243,64 +256,64 @@ export default function FellowshipCharts({
         </div>
       ) : (
         <>
-          {/* 三大正向關鍵數字卡 */}
-          <div className="grid grid-cols-3 gap-2.5">
-            <div className="bg-white rounded-2xl p-3.5 border border-[#E8E3D9]">
-              <div className="text-[11px] font-semibold text-[#6B7C79]">
-                {selectedYear} 平均出席
+          {/* 三大正向關鍵數字卡（320px 數字與單位不折行） */}
+          <div className="grid grid-cols-3 gap-2 sm:gap-2.5">
+            <div className="bg-white rounded-2xl p-2.5 sm:p-3.5 border border-[#E8E3D9] min-w-0">
+              <div className="text-[11px] font-semibold text-[#6B7C79] truncate">
+                {displayYear} 平均出席
               </div>
-              <div className="mt-1.5 text-[24px] font-extrabold font-num text-[#1F6E5C] leading-none">
+              <div className="mt-1.5 text-[20px] sm:text-[24px] font-extrabold font-num text-[#1F6E5C] leading-none whitespace-nowrap">
                 {fStats.summary.targetYearAvg ?? '—'}
-                <span className="text-xs font-semibold text-[#7A8C89] ml-0.5">人</span>
+                <span className="text-[11px] sm:text-xs font-semibold text-[#7A8C89] ml-0.5">人</span>
               </div>
-              <div className="text-[11px] text-[#839491] mt-1 font-num">
+              <div className="text-[11px] text-[#839491] mt-1 font-num truncate">
                 {fStats.summary.targetYearGatherings} 次聚會
               </div>
             </div>
 
-            <div className="bg-white rounded-2xl p-3.5 border border-[#E8E3D9]">
-              <div className="text-[11px] font-semibold text-[#6B7C79]">
-                {selectedYear} 最高聚會
+            <div className="bg-white rounded-2xl p-2.5 sm:p-3.5 border border-[#E8E3D9] min-w-0">
+              <div className="text-[11px] font-semibold text-[#6B7C79] truncate">
+                {displayYear} 最高聚會
               </div>
-              <div className="mt-1.5 text-[24px] font-extrabold font-num text-[#D98A2B] leading-none">
+              <div className="mt-1.5 text-[20px] sm:text-[24px] font-extrabold font-num text-[#D98A2B] leading-none whitespace-nowrap">
                 {fStats.summary.targetYearPeak ?? '—'}
-                <span className="text-xs font-semibold text-[#9D8362] ml-0.5">人</span>
+                <span className="text-[11px] sm:text-xs font-semibold text-[#9D8362] ml-0.5">人</span>
               </div>
-              <div className="text-[11px] text-[#839491] mt-1">
+              <div className="text-[11px] text-[#839491] mt-1 truncate">
                 單週喜樂高峰
               </div>
             </div>
 
-            <div className="bg-white rounded-2xl p-3.5 border border-[#E8E3D9]">
-              <div className="text-[11px] font-semibold text-[#6B7C79]">
-                三年累計聚會
+            <div className="bg-white rounded-2xl p-2.5 sm:p-3.5 border border-[#E8E3D9] min-w-0">
+              <div className="text-[11px] font-semibold text-[#6B7C79] truncate">
+                歷年累計聚會
               </div>
-              <div className="mt-1.5 text-[24px] font-extrabold font-num text-[#1E2B2A] leading-none">
+              <div className="mt-1.5 text-[20px] sm:text-[24px] font-extrabold font-num text-[#1E2B2A] leading-none whitespace-nowrap">
                 {fStats.summary.gatheringCount}
-                <span className="text-xs font-semibold text-[#7A8C89] ml-0.5">次</span>
+                <span className="text-[11px] sm:text-xs font-semibold text-[#7A8C89] ml-0.5">次</span>
               </div>
-              <div className="text-[11px] text-[#839491] mt-1 font-num">
+              <div className="text-[11px] text-[#839491] mt-1 font-num truncate">
                 共 {fStats.summary.totalAttendees.toLocaleString()} 人次
               </div>
             </div>
           </div>
 
-          {/* 團契正向成就徽章（手機雙欄完整呈現，不裁切） */}
+          {/* 團契正向成就徽章（320px 單欄不截斷、>=360px 雙欄完整呈現） */}
           {fStats.badges?.length > 0 && (
-            <div className="grid grid-cols-2 sm:flex sm:flex-wrap gap-2.5">
+            <div className="grid grid-cols-1 min-[360px]:grid-cols-2 sm:flex sm:flex-wrap gap-2.5">
               {fStats.badges.map((b) => {
                 const Icon = BADGE_ICONS[b.icon] || Sparkles;
                 return (
                   <div
                     key={b.id}
-                    className="min-w-0 bg-gradient-to-br from-white to-[#FDF9F1] border border-[#EDE3D0] rounded-2xl px-3 py-2.5 flex items-center gap-2 shadow-2xs"
+                    className="min-w-0 bg-gradient-to-br from-white to-[#FDF9F1] border border-[#EDE3D0] rounded-2xl px-3 py-2.5 flex items-center gap-2.5 shadow-2xs"
                   >
                     <div className="w-8 h-8 rounded-xl bg-[#FDF4E7] text-[#D98A2B] flex items-center justify-center shrink-0">
                       <Icon className="w-4 h-4" />
                     </div>
                     <div className="min-w-0">
-                      <div className="text-xs font-bold text-[#2D3A3A] truncate">{b.title}</div>
-                      <div className="text-[11px] text-[#788885] leading-tight">{b.desc}</div>
+                      <div className="text-xs font-bold text-[#2D3A3A] leading-snug">{b.title}</div>
+                      <div className="text-[11px] text-[#788885] leading-tight mt-0.5">{b.desc}</div>
                     </div>
                   </div>
                 );
@@ -332,13 +345,13 @@ export default function FellowshipCharts({
               )}
             </div>
 
-            {/* 圖表二：三年月平均走勢對比（折線圖／棒形圖切換） */}
+            {/* 圖表二：歷年月平均走勢對比（折線圖／棒形圖切換） */}
             <div className="min-w-0 overflow-hidden bg-white rounded-[26px] p-5 border border-[#E8E3D9] shadow-2xs">
-              <div className="flex items-center justify-between gap-2 mb-3">
+              <div className="flex flex-wrap items-center justify-between gap-2 mb-3">
                 <div>
                   <h3 className="text-[16px] font-extrabold text-[#1E2B2A] flex items-center gap-1.5">
-                    <BarChart2 className="w-4 h-4 text-[#D98A2B]" />
-                    <span>三年每月平均軌跡</span>
+                    <BarChart2 className="w-4 h-4 text-[#D98A2B] shrink-0" />
+                    <span>歷年每月平均軌跡</span>
                   </h3>
                   <p className="text-xs text-[#738481] mt-0.5">
                     與自己過往年度回顧，看見神一路帶領
@@ -394,7 +407,12 @@ export default function FellowshipCharts({
               <span className="text-[11px] text-[#7D8E8B]">未鎖定月份點擊可修改</span>
             </div>
             <div className="divide-y divide-[#F2EFE8]">
-              {fStats.recentLogs.slice(0, 10).map((log) => {
+              {fStats.recentLogs.length === 0 ? (
+                <div className="py-8 text-center text-xs text-[#8A9A97]">
+                  此團契暫未有任何報數紀錄
+                </div>
+              ) : (
+              fStats.recentLogs.slice(0, 10).map((log) => {
                 const locked = Boolean(log.isLocked);
                 return (
                   <button
@@ -447,7 +465,8 @@ export default function FellowshipCharts({
                     </div>
                   </button>
                 );
-              })}
+              })
+              )}
             </div>
           </div>
         </>

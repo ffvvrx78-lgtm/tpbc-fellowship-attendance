@@ -5,6 +5,9 @@ import {
 } from '../data/historical-fellowships.mjs';
 import {
   formatYearMonthKey,
+  getHongKongToday,
+  parseStrictCount,
+  escapeCsvCell,
   parseLockOverrides,
   evaluateMonthLock,
 } from '../shared/monthLock.mjs';
@@ -152,8 +155,14 @@ function getStoredPasscode() {
 }
 
 function checkAdminAuth() {
-  const token = sessionStorage.getItem(LOCAL_TOKEN_KEY) || '';
-  if (!token || !token.startsWith('local-admin-')) {
+  let token = '';
+  try {
+    token = sessionStorage.getItem(LOCAL_TOKEN_KEY) || '';
+  } catch {
+    token = '';
+  }
+  const expectedPrefix = `local-admin-${getStoredPasscode().length}:`;
+  if (!token || !token.startsWith(expectedPrefix)) {
     const err = new Error('需要管理員權限，請先登入管理員專區。');
     err.status = 401;
     throw err;
@@ -288,17 +297,19 @@ export const localEngine = {
 
     const lockInfo = evaluateMonthLock(y, m, readLockOverrides());
     if (lockInfo.isLocked) {
-      const err = new Error(
-        `${y}年${m}月報數已鎖定（截數日：${lockInfo.lockDeadlineLabel}），遊客未能填報或修改；如需補報請聯絡管理員解鎖。`
-      );
+      const msg =
+        lockInfo.reason === 'future'
+          ? `${y}年${m}月尚未到達，目前僅開放當月及已解鎖月份報數。`
+          : `${y}年${m}月報數已鎖定（截數日：${lockInfo.lockDeadlineLabel}），遊客未能填報或修改；如需補報請聯絡管理員解鎖。`;
+      const err = new Error(msg);
       err.status = 423;
       throw err;
     }
 
     let parsedCount = null;
     if (status === 'normal') {
-      parsedCount = Number(count);
-      if (!Number.isInteger(parsedCount) || parsedCount < 0 || parsedCount > 2000) {
+      parsedCount = parseStrictCount(count);
+      if (parsedCount === null) {
         throw new Error('請輸入有效的出席人數（0 至 2000 之間的整數）');
       }
     }
@@ -367,12 +378,17 @@ export const localEngine = {
   },
 
   async getPublicStats({ fellowshipId = null, year = null } = {}) {
+    const hkToday = getHongKongToday();
+    const maxCurYm = hkToday.year * 12 + hkToday.month;
     const records = getAllRecords();
     const availableYears = Array.from(new Set(records.map((r) => r.year))).sort((a, b) => a - b);
+    const nonFutureYears = availableYears.filter((y) => y <= hkToday.year);
+    const defaultYear =
+      nonFutureYears[nonFutureYears.length - 1] ||
+      availableYears[availableYears.length - 1] ||
+      hkToday.year;
     const targetYear =
-      year && availableYears.includes(Number(year))
-        ? Number(year)
-        : availableYears[availableYears.length - 1] || 2026;
+      year && availableYears.includes(Number(year)) ? Number(year) : defaultYear;
 
     // 計算每個 (year, month, fellowship) 的月均
     const fMonthlyAcc = new Map();
@@ -444,10 +460,12 @@ export const localEngine = {
     const totalGatherings = normalRecords.length;
     const totalPersonTimes = normalRecords.reduce((s, r) => s + r.count, 0);
 
-    const latestRec = [...normalRecords].sort((a, b) => b.year - a.year || b.month - a.month)[0];
+    const latestRec = [...records]
+      .filter((r) => r.year * 12 + r.month <= maxCurYm)
+      .sort((a, b) => b.year - a.year || b.month - a.month)[0];
     const latestActiveYm = latestRec
       ? { year: latestRec.year, month: latestRec.month }
-      : { year: 2026, month: 12 };
+      : { year: hkToday.year, month: hkToday.month };
 
     const activeIds = new Set(FELLOWSHIPS.filter((f) => f.isActive).map((f) => f.id));
     const latestMonthReported = new Set(
@@ -613,12 +631,13 @@ export const localEngine = {
   },
 
   async adminLogin(passcode) {
-    if (!passcode || passcode !== getStoredPasscode()) {
+    if (!passcode || String(passcode).trim() !== getStoredPasscode()) {
       const err = new Error('管理員密碼不正確，請再試一次。');
       err.status = 401;
       throw err;
     }
-    return { ok: true, token: `local-admin-${Date.now()}` };
+    const stored = getStoredPasscode();
+    return { ok: true, token: `local-admin-${stored.length}:${Date.now()}` };
   },
 
   async adminVerify() {
@@ -628,11 +647,16 @@ export const localEngine = {
 
   async adminChangePasscode(newPasscode) {
     checkAdminAuth();
-    if (!newPasscode || String(newPasscode).trim().length < 4) {
+    const clean = String(newPasscode || '').trim();
+    if (clean.length < 4) {
       throw new Error('新密碼長度必須至少為 4 個字元');
     }
-    localStorage.setItem(PASSCODE_KEY, String(newPasscode).trim());
-    return { ok: true, message: '管理員密碼已成功更新（已儲存於此裝置瀏覽器）' };
+    localStorage.setItem(PASSCODE_KEY, clean);
+    return {
+      ok: true,
+      token: `local-admin-${clean.length}:${Date.now()}`,
+      message: '管理員密碼已成功更新（已儲存於此裝置瀏覽器）',
+    };
   },
 
   async getAdminAnalytics({ mode = 'yoy_25_26', zone = 'all' } = {}) {
@@ -852,21 +876,34 @@ export const localEngine = {
   async adminUpdateRecord(payload) {
     checkAdminAuth();
     const { fellowshipId, year, month, week, count, status = 'normal', note = '' } = payload || {};
-    const key = `${Number(fellowshipId)}-${Number(year)}-${Number(month)}-${Number(week)}`;
+    const fid = Number(fellowshipId);
+    const y = Number(year);
+    const m = Number(month);
+    const w = Number(week);
+    if (!FELLOWSHIP_BY_ID.has(fid) || y < 2020 || y > 2035 || m < 1 || m > 12 || w < 1 || w > 5) {
+      throw new Error('參數格式錯誤');
+    }
+    if (!['normal', 'suspended', 'special', 'clear'].includes(status)) {
+      throw new Error('無效的聚會狀態');
+    }
+    const key = `${fid}-${y}-${m}-${w}`;
     const overrides = readOverrides();
 
     if (status === 'clear') {
       overrides[key] = null;
     } else {
-      const parsedCount = status === 'normal' ? Number(count) : null;
-      if (status === 'normal' && (!Number.isInteger(parsedCount) || parsedCount < 0)) {
-        throw new Error('請輸入有效的人數');
+      let parsedCount = null;
+      if (status === 'normal') {
+        parsedCount = parseStrictCount(count);
+        if (parsedCount === null) {
+          throw new Error('請輸入有效的人數（0 至 2000 之間的整數）');
+        }
       }
       overrides[key] = {
-        fellowship_id: Number(fellowshipId),
-        year: Number(year),
-        month: Number(month),
-        week: Number(week),
+        fellowship_id: fid,
+        year: y,
+        month: m,
+        week: w,
         count: parsedCount,
         status,
         note: String(note || '').trim().slice(0, 80),
@@ -874,7 +911,7 @@ export const localEngine = {
       };
     }
     writeOverrides(overrides);
-    return { ok: true };
+    return { ok: true, cleared: status === 'clear' };
   },
 
   async adminGetSheetTabs() {
@@ -903,13 +940,7 @@ export const localEngine = {
     }
     header.push('全年平均');
 
-    const escapeCsv = (val) => {
-      const s = val === null || val === undefined ? '' : String(val);
-      if (s.includes(',') || s.includes('"') || s.includes('\n')) return `"${s.replace(/"/g, '""')}"`;
-      return s;
-    };
-
-    const lines = [header.map(escapeCsv).join(',')];
+    const lines = [header.map(escapeCsvCell).join(',')];
     for (const f of FELLOWSHIPS) {
       const row = [f.zone, f.name];
       const monthAvgs = [];
@@ -936,7 +967,7 @@ export const localEngine = {
       row.push(
         monthAvgs.length ? round1(monthAvgs.reduce((a, b) => a + b, 0) / monthAvgs.length) : ''
       );
-      lines.push(row.map(escapeCsv).join(','));
+      lines.push(row.map(escapeCsvCell).join(','));
     }
 
     const csvText = '\uFEFF' + lines.join('\r\n');

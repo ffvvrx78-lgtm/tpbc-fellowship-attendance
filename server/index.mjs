@@ -8,9 +8,14 @@ import {
   getSetting,
   setSetting,
   hashPasscode,
+  safeEqualHash,
   signAdminToken,
   verifyAdminToken,
 } from './db.mjs';
+import {
+  getHongKongToday,
+  parseStrictCount,
+} from '../shared/monthLock.mjs';
 import {
   getFellowshipMonthState,
   getPublicStats,
@@ -44,6 +49,10 @@ if (existingCount === 0) {
 
 const app = express();
 app.use(express.json({ limit: '1mb' }));
+app.use('/api', (_req, res, next) => {
+  res.setHeader('Cache-Control', 'no-store');
+  next();
+});
 
 // 管理員驗證中介層
 function requireAdmin(req, res, next) {
@@ -91,8 +100,9 @@ app.get('/api/fellowships', (req, res) => {
 
 app.get('/api/fellowships/:id/month', (req, res) => {
   const fellowshipId = Number(req.params.id);
-  const year = Number(req.query.year) || new Date().getFullYear();
-  const month = Number(req.query.month) || new Date().getMonth() + 1;
+  const hkNow = getHongKongToday();
+  const year = Number(req.query.year) || hkNow.year;
+  const month = Number(req.query.month) || hkNow.month;
 
   if (!Number.isInteger(fellowshipId) || year < 2020 || year > 2035 || month < 1 || month > 12) {
     return res.status(400).json({ error: '參數格式不正確' });
@@ -123,8 +133,8 @@ app.post('/api/attendance', (req, res) => {
 
   let parsedCount = null;
   if (status === 'normal') {
-    parsedCount = Number(count);
-    if (!Number.isInteger(parsedCount) || parsedCount < 0 || parsedCount > 2000) {
+    parsedCount = parseStrictCount(count);
+    if (parsedCount === null) {
       return res.status(400).json({ error: '請輸入有效的出席人數（0 至 2000 之間的整數）' });
     }
   }
@@ -140,11 +150,11 @@ app.post('/api/attendance', (req, res) => {
 
   const lockInfo = getMonthLockInfo(y, m);
   if (lockInfo.isLocked) {
-    return res.status(423).json({
-      error: `${y}年${m}月報數已鎖定（截數日：${lockInfo.lockDeadlineLabel}），遊客未能填報或修改；如需補報請聯絡管理員解鎖。`,
-      locked: true,
-      lockInfo,
-    });
+    const msg =
+      lockInfo.reason === 'future'
+        ? `${y}年${m}月尚未到達，目前僅開放當月及已解鎖月份報數。`
+        : `${y}年${m}月報數已鎖定（截數日：${lockInfo.lockDeadlineLabel}），遊客未能填報或修改；如需補報請聯絡管理員解鎖。`;
+    return res.status(423).json({ error: msg, locked: true, lockInfo });
   }
 
   // 檢查寫入前是否打破本團該年最高出席（用於正向自我激勵）
@@ -219,11 +229,11 @@ app.get('/api/stats/public', (req, res) => {
 
 app.post('/api/admin/login', (req, res) => {
   const { passcode } = req.body || {};
-  if (!passcode || typeof passcode !== 'string') {
+  if (!passcode || typeof passcode !== 'string' || !passcode.trim()) {
     return res.status(400).json({ error: '請輸入管理員密碼' });
   }
   const storedHash = getSetting('admin_passcode_hash');
-  if (hashPasscode(passcode.trim()) !== storedHash) {
+  if (!safeEqualHash(hashPasscode(passcode.trim()), storedHash)) {
     return res.status(401).json({ error: '管理員密碼不正確，請再試一次。' });
   }
   const token = signAdminToken();
@@ -231,7 +241,7 @@ app.post('/api/admin/login', (req, res) => {
 });
 
 app.get('/api/admin/verify', requireAdmin, (_req, res) => {
-  res.json({ ok: true });
+  res.json({ ok: true, role: 'admin' });
 });
 
 app.post('/api/admin/change-passcode', requireAdmin, (req, res) => {
@@ -240,7 +250,8 @@ app.post('/api/admin/change-passcode', requireAdmin, (req, res) => {
     return res.status(400).json({ error: '新密碼最少需要 4 個字元' });
   }
   setSetting('admin_passcode_hash', hashPasscode(newPasscode.trim()));
-  res.json({ ok: true, message: '管理員密碼已更新' });
+  const token = signAdminToken();
+  res.json({ ok: true, token, message: '管理員密碼已更新（其他裝置需重新登入）' });
 });
 
 app.get('/api/admin/analytics', requireAdmin, (req, res) => {
@@ -250,8 +261,12 @@ app.get('/api/admin/analytics', requireAdmin, (req, res) => {
 });
 
 app.get('/api/admin/monthly-board', requireAdmin, (req, res) => {
-  const year = Number(req.query.year) || 2026;
-  const month = Number(req.query.month) || 12;
+  const hkNow = getHongKongToday();
+  const year = Number(req.query.year) || hkNow.year;
+  const month = Number(req.query.month) || hkNow.month;
+  if (!Number.isInteger(year) || year < 2020 || year > 2035 || !Number.isInteger(month) || month < 1 || month > 12) {
+    return res.status(400).json({ error: '年份或月份格式不正確' });
+  }
   res.json(getAdminMonthlyBoard(year, month));
 });
 
@@ -275,8 +290,26 @@ app.put('/api/admin/records', requireAdmin, (req, res) => {
   const y = Number(year);
   const m = Number(month);
   const w = Number(week);
-  if (!Number.isInteger(fid) || !Number.isInteger(y) || !Number.isInteger(m) || !Number.isInteger(w)) {
+  if (
+    !Number.isInteger(fid) ||
+    !Number.isInteger(y) ||
+    y < 2020 ||
+    y > 2035 ||
+    !Number.isInteger(m) ||
+    m < 1 ||
+    m > 12 ||
+    !Number.isInteger(w) ||
+    w < 1 ||
+    w > 5
+  ) {
     return res.status(400).json({ error: '無效的紀錄座標' });
+  }
+  if (!['normal', 'suspended', 'special', 'clear'].includes(status)) {
+    return res.status(400).json({ error: '無效的聚會狀態' });
+  }
+  const fellowship = db.prepare('SELECT id FROM fellowships WHERE id = ?').get(fid);
+  if (!fellowship) {
+    return res.status(404).json({ error: '找不到指定團契' });
   }
 
   if (status === 'clear') {
@@ -286,9 +319,12 @@ app.put('/api/admin/records', requireAdmin, (req, res) => {
     return res.json({ ok: true, cleared: true });
   }
 
-  const parsedCount = status === 'normal' ? Number(count) : null;
-  if (status === 'normal' && (!Number.isInteger(parsedCount) || parsedCount < 0)) {
-    return res.status(400).json({ error: '請輸入有效人數' });
+  let parsedCount = null;
+  if (status === 'normal') {
+    parsedCount = parseStrictCount(count);
+    if (parsedCount === null) {
+      return res.status(400).json({ error: '請輸入有效人數（0 至 2000 之間的整數）' });
+    }
   }
 
   db.prepare(`
@@ -417,7 +453,7 @@ app.post('/api/admin/sheet-sync/apply', requireAdmin, async (req, res) => {
 });
 
 app.get('/api/admin/export-csv', requireAdmin, (req, res) => {
-  const year = Number(req.query.year) || 2026;
+  const year = Number(req.query.year) || getHongKongToday().year;
   const csv = buildYearlyCsv(year);
   res.setHeader('Content-Type', 'text/csv; charset=utf-8');
   res.setHeader(

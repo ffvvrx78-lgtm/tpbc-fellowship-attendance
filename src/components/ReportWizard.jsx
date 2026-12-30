@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useCallback } from 'react';
+import React, { useState, useEffect, useCallback, useRef } from 'react';
 import { createPortal } from 'react-dom';
 import confetti from 'canvas-confetti';
 import {
@@ -24,6 +24,7 @@ import {
 } from 'lucide-react';
 import { api } from '../api.js';
 import FellowshipPickerModal from './FellowshipPickerModal.jsx';
+import { getHongKongToday } from '../../shared/monthLock.mjs';
 
 const SPECIAL_REASONS = [
   { label: '休團', status: 'suspended' },
@@ -49,20 +50,23 @@ export default function ReportWizard({
   prefillTarget,
   onClearPrefill,
   communityPulse,
+  onAttendanceSaved,
 }) {
   // 三步精靈狀態：1 = 問所屬團契, 2 = 選月份及第1-5週, 3 = 輸入人數並提交
   const [step, setStep] = useState(1);
   const [pickerOpen, setPickerOpen] = useState(false);
 
-  // 預設為當前年月（在 2026 年 12 月環境下預設 2026/12）
-  const now = new Date();
-  const [year, setYear] = useState(now.getFullYear());
-  const [month, setMonth] = useState(now.getMonth() + 1);
+  // 預設為香港時間當前年月
+  const hkNow = getHongKongToday();
+  const [year, setYear] = useState(hkNow.year);
+  const [month, setMonth] = useState(hkNow.month);
   const [selectedWeek, setSelectedWeek] = useState(null);
 
-  // 該團契本月 1-5 週實時狀態
+  // 該團契本月 1-5 週實時狀態（含序號防競態與錯誤顯示）
   const [monthState, setMonthState] = useState(null);
   const [loadingMonth, setLoadingMonth] = useState(false);
+  const [monthLoadError, setMonthLoadError] = useState('');
+  const monthReqIdRef = useRef(0);
 
   // 步驟 3 表單欄位
   const [entryMode, setEntryMode] = useState('normal'); // 'normal' | 'special'
@@ -78,14 +82,23 @@ export default function ReportWizard({
 
   const loadMonthState = useCallback(async (fid, y, m) => {
     if (!fid) return;
+    const reqId = ++monthReqIdRef.current;
     setLoadingMonth(true);
+    setMonthLoadError('');
+    setMonthState(null);
     try {
       const data = await api.getFellowshipMonth(fid, y, m);
-      setMonthState(data);
+      if (monthReqIdRef.current === reqId) {
+        setMonthState(data);
+      }
     } catch (err) {
-      console.error(err);
+      if (monthReqIdRef.current === reqId) {
+        setMonthLoadError(err.message || '載入本月報數資料失敗，請重試');
+      }
     } finally {
-      setLoadingMonth(false);
+      if (monthReqIdRef.current === reqId) {
+        setLoadingMonth(false);
+      }
     }
   }, []);
 
@@ -95,9 +108,28 @@ export default function ReportWizard({
     }
   }, [selectedFellowship, year, month, step, loadMonthState]);
 
-  // 支援從「團契圖表」點擊某週直接跳入修改
+  // 慶祝彈窗開啟時鎖定背景捲動並支援 Escape 關閉
+  useEffect(() => {
+    if (!celebration) return;
+    const prevOverflow = document.body.style.overflow;
+    document.body.style.overflow = 'hidden';
+    const onKeyDown = (e) => {
+      if (e.key === 'Escape') setCelebration(null);
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => {
+      document.body.style.overflow = prevOverflow;
+      window.removeEventListener('keydown', onKeyDown);
+    };
+  }, [celebration]);
+
+  // 支援從「團契圖表」點擊某週直接跳入修改（自動忽略已鎖定月份）
   useEffect(() => {
     if (prefillTarget && selectedFellowship) {
+      if (prefillTarget.isLocked) {
+        onClearPrefill?.();
+        return;
+      }
       setYear(prefillTarget.year);
       setMonth(prefillTarget.month);
       setSelectedWeek(prefillTarget.week);
@@ -121,6 +153,11 @@ export default function ReportWizard({
     setStep(2);
   };
 
+  const maxAllowedYm = hkNow.year * 12 + hkNow.month;
+  const minAllowedYm = 2024 * 12 + 1;
+  const canShiftPrev = year * 12 + month > minAllowedYm;
+  const canShiftNext = year * 12 + month < maxAllowedYm;
+
   const handleShiftMonth = (delta) => {
     let nextM = month + delta;
     let nextY = year;
@@ -131,7 +168,8 @@ export default function ReportWizard({
       nextM = 12;
       nextY -= 1;
     }
-    if (nextY < 2024 || nextY > 2030) return;
+    const nextYm = nextY * 12 + nextM;
+    if (nextYm < minAllowedYm || nextYm > maxAllowedYm) return;
     setYear(nextY);
     setMonth(nextM);
   };
@@ -162,10 +200,8 @@ export default function ReportWizard({
 
   const adjustCount = (delta) => {
     if (navigator.vibrate) navigator.vibrate(10);
-    const base =
-      countInput === ''
-        ? monthState?.lastNormal?.count || 0
-        : Math.max(0, parseInt(countInput, 10) || 0);
+    // 空白時從 0 起算，避免與畫面上顯示的 placeholder 0 落差（一鍵填入上次人數已有獨立按鈕）
+    const base = countInput === '' ? 0 : Math.max(0, parseInt(countInput, 10) || 0);
     const next = Math.max(0, Math.min(2000, base + delta));
     setCountInput(String(next));
     setErrorMsg('');
@@ -208,8 +244,16 @@ export default function ReportWizard({
     setErrorMsg('');
 
     if (entryMode === 'normal') {
-      if (countInput.trim() === '' || !/^\d+$/.test(countInput.trim())) {
+      const normalized = countInput
+        .replace(/[０-９]/g, (c) => String.fromCharCode(c.charCodeAt(0) - 0xfee0))
+        .trim();
+      if (normalized === '' || !/^\d+$/.test(normalized)) {
         setErrorMsg('請先輸入本週出席人數（或點按 + / - 調整）');
+        return;
+      }
+      const numVal = parseInt(normalized, 10);
+      if (numVal < 0 || numVal > 2000) {
+        setErrorMsg('出席人數須為 0 至 2000 之間的整數');
         return;
       }
     }
@@ -240,6 +284,7 @@ export default function ReportWizard({
       const res = await api.submitAttendance(payload);
       setMonthState(res.monthState);
       setCelebration(res);
+      onAttendanceSaved?.();
       if (navigator.vibrate) navigator.vibrate([25, 45, 35]);
       fireBlessingConfetti();
     } catch (err) {
@@ -289,7 +334,7 @@ export default function ReportWizard({
                   {isDone ? '✓' : item.num}
                 </span>
                 <span
-                  className={`text-xs font-semibold ${
+                  className={`text-[11px] sm:text-xs font-semibold whitespace-nowrap ${
                     isActive
                       ? 'text-[#1E2B2A]'
                       : isDone
@@ -301,7 +346,7 @@ export default function ReportWizard({
                 </span>
               </button>
               {idx < 2 && (
-                <div className="flex-1 h-[2px] mx-2 rounded-full bg-[#E8E3D9] overflow-hidden">
+                <div className="flex-1 h-[2px] mx-1.5 sm:mx-2 rounded-full bg-[#E8E3D9] overflow-hidden">
                   <div
                     className="h-full bg-[#1F6E5C] transition-all duration-300"
                     style={{ width: step > item.num ? '100%' : '0%' }}
@@ -332,7 +377,7 @@ export default function ReportWizard({
                 <span>{getGreetingByHour()} · 輕鬆 15 秒完成報數</span>
               </div>
 
-              <h1 className="text-[25px] sm:text-[27px] font-extrabold text-[#1E2B2A] leading-snug tracking-tight">
+              <h1 className="text-[22px] sm:text-[27px] font-extrabold text-[#1E2B2A] leading-snug tracking-tight">
                 平安，請問你所屬的團契是？
               </h1>
               <p className="text-sm text-[#617370] mt-2 leading-relaxed">
@@ -343,20 +388,18 @@ export default function ReportWizard({
               <button
                 type="button"
                 onClick={() => setPickerOpen(true)}
-                className="mt-6 w-full min-h-[64px] px-5 py-4 rounded-2xl bg-[#1F6E5C] hover:bg-[#195A4B] text-white shadow-[0_8px_20px_-6px_rgba(31,110,92,0.45)] flex items-center justify-between gap-3 transition-all active:scale-[0.98]"
+                className="mt-6 w-full min-h-[64px] px-4 sm:px-5 py-3.5 rounded-2xl bg-[#1F6E5C] hover:bg-[#195A4B] text-white shadow-[0_8px_20px_-6px_rgba(31,110,92,0.45)] flex items-center justify-between gap-3 transition-all active:scale-[0.98]"
               >
-                <div className="flex items-center gap-3 text-left">
+                <div className="flex items-center gap-3 text-left min-w-0">
                   <div className="w-10 h-10 rounded-xl bg-white/15 flex items-center justify-center shrink-0">
                     <Users className="w-5 h-5 text-amber-200" />
                   </div>
-                  <div>
+                  <div className="min-w-0">
                     <div className="text-[11px] text-white/75 font-medium">
-                      點按開啟團契選單
+                      {selectedFellowship ? `目前：${selectedFellowship.name} · 點按更換` : '點按開啟團契選單'}
                     </div>
-                    <div className="text-[17px] font-bold tracking-wide">
-                      {selectedFellowship
-                        ? `${selectedFellowship.name}（更換其他團契）`
-                        : '請選擇你的團契'}
+                    <div className="text-[16px] sm:text-[17px] font-bold tracking-wide truncate">
+                      {selectedFellowship ? '選擇或更換其他團契' : '請選擇你的團契'}
                     </div>
                   </div>
                 </div>
@@ -420,25 +463,25 @@ export default function ReportWizard({
       {/* ================= 步驟 2：選擇報數月份與第 1 週至第 5 週 ================= */}
       {step === 2 && selectedFellowship && (
         <div key="step-2" className="animate-step-in space-y-4">
-          {/* 已選團契卡片 */}
-          <div className="bg-white rounded-[24px] p-4 border border-[#E8E3D9] shadow-xs flex items-center justify-between gap-2">
-            <div className="flex items-center gap-3 min-w-0">
-              <div className="w-11 h-11 rounded-2xl bg-[#E8F4F0] text-[#1F6E5C] font-extrabold text-lg flex items-center justify-center shrink-0">
+          {/* 已選團契卡片（320px 維持牧區標籤與團契名皆不折行截斷） */}
+          <div className="bg-white rounded-[24px] p-3.5 sm:p-4 border border-[#E8E3D9] shadow-xs flex items-center justify-between gap-2">
+            <div className="flex items-center gap-2.5 sm:gap-3 min-w-0">
+              <div className="w-10 h-10 sm:w-11 sm:h-11 rounded-2xl bg-[#E8F4F0] text-[#1F6E5C] font-extrabold text-base sm:text-lg flex items-center justify-center shrink-0">
                 {selectedFellowship.name.slice(0, 1)}
               </div>
               <div className="min-w-0">
-                <div className="flex items-center gap-1.5">
-                  <span className="text-[17px] font-extrabold text-[#1E2B2A] truncate">
+                <div className="flex items-center gap-1.5 flex-wrap">
+                  <span className="text-[16px] sm:text-[17px] font-extrabold text-[#1E2B2A] whitespace-nowrap">
                     {selectedFellowship.name}
                   </span>
-                  <span className="text-[11px] font-semibold px-2 py-0.5 rounded-full bg-[#F3F0E9] text-[#5C6E6B]">
+                  <span className="text-[11px] font-semibold px-2 py-0.5 rounded-full bg-[#F3F0E9] text-[#5C6E6B] whitespace-nowrap shrink-0">
                     {selectedFellowship.zone}區
                   </span>
                 </div>
-                <div className="text-xs text-[#738481] mt-0.5">
-                  {selectedFellowship.zone}區團契
+                <div className="text-xs text-[#738481] mt-0.5 flex flex-wrap items-center gap-x-1.5">
+                  <span className="whitespace-nowrap">{selectedFellowship.zone}區團契</span>
                   {monthState?.consecutiveMonths > 0 && (
-                    <span className="ml-2 text-[#C87A1E] font-semibold">
+                    <span className="text-[#C87A1E] font-semibold whitespace-nowrap">
                       · 🔥 連續記錄 {monthState.consecutiveMonths} 個月
                     </span>
                   )}
@@ -448,9 +491,9 @@ export default function ReportWizard({
             <button
               type="button"
               onClick={() => setPickerOpen(true)}
-              className="shrink-0 px-3 py-1.5 rounded-xl bg-[#F4F1EA] hover:bg-[#E9E4DA] text-xs font-bold text-[#1F6E5C] transition active:scale-95"
+              className="shrink-0 whitespace-nowrap px-2.5 sm:px-3 py-1.5 rounded-xl bg-[#F4F1EA] hover:bg-[#E9E4DA] text-xs font-bold text-[#1F6E5C] transition active:scale-95"
             >
-              更換團契
+              更換
             </button>
           </div>
 
@@ -467,12 +510,13 @@ export default function ReportWizard({
               </div>
             </div>
 
-            {/* 月份切換列 */}
+            {/* 月份切換列（上限至香港時間當月，避免遊客誤入未來月份） */}
             <div className="flex items-center justify-between bg-[#F6F3EC] rounded-2xl p-1.5 mb-4">
               <button
                 type="button"
+                disabled={!canShiftPrev}
                 onClick={() => handleShiftMonth(-1)}
-                className="w-10 h-10 rounded-xl bg-white shadow-xs flex items-center justify-center text-[#394B48] hover:text-[#1F6E5C] active:scale-95 transition"
+                className="w-10 h-10 rounded-xl bg-white shadow-xs flex items-center justify-center text-[#394B48] hover:text-[#1F6E5C] disabled:opacity-35 disabled:cursor-not-allowed active:scale-95 transition"
                 aria-label="上一個月"
               >
                 <ChevronLeft className="w-5 h-5" />
@@ -485,13 +529,27 @@ export default function ReportWizard({
               </div>
               <button
                 type="button"
+                disabled={!canShiftNext}
                 onClick={() => handleShiftMonth(1)}
-                className="w-10 h-10 rounded-xl bg-white shadow-xs flex items-center justify-center text-[#394B48] hover:text-[#1F6E5C] active:scale-95 transition"
+                className="w-10 h-10 rounded-xl bg-white shadow-xs flex items-center justify-center text-[#394B48] hover:text-[#1F6E5C] disabled:opacity-35 disabled:cursor-not-allowed active:scale-95 transition"
                 aria-label="下一個月"
               >
                 <ChevronRight className="w-5 h-5" />
               </button>
             </div>
+
+            {monthLoadError && (
+              <div className="mb-4 p-3 rounded-2xl bg-rose-50 border border-rose-200 text-rose-700 text-xs font-semibold flex items-center justify-between gap-2">
+                <span>{monthLoadError}</span>
+                <button
+                  type="button"
+                  onClick={() => loadMonthState(selectedFellowship.id, year, month)}
+                  className="px-2.5 py-1 rounded-lg bg-white border border-rose-200 text-rose-700 font-bold shrink-0"
+                >
+                  重試
+                </button>
+              </div>
+            )}
 
             {/* 報數月份鎖定／解鎖狀態提示（次月 5 日起自動鎖定，管理員可解鎖） */}
             {!loadingMonth && isMonthLocked && (
@@ -506,6 +564,8 @@ export default function ReportWizard({
                   <p className="text-[11px] text-[#5E6E6B] mt-0.5 leading-relaxed">
                     {lockInfo?.reason === 'admin_locked'
                       ? '此月份已由管理員手動鎖定，目前僅供查閱，遊客未能報數或修改；如需補報請聯絡管理員解鎖。'
+                      : lockInfo?.reason === 'future'
+                      ? '此月份尚未到達，目前僅開放當月及已解鎖月份報數。'
                       : `已過次月 5 日（${lockInfo?.lockDeadlineLabel}）截數期限，目前僅供查閱，遊客未能報數或修改；如需補報請聯絡管理員解鎖。`}
                   </p>
                 </div>
@@ -757,7 +817,10 @@ export default function ReportWizard({
                       pattern="[0-9]*"
                       value={countInput}
                       onChange={(e) => {
-                        const v = e.target.value.replace(/[^\d]/g, '').slice(0, 4);
+                        const v = e.target.value
+                          .replace(/[０-９]/g, (c) => String.fromCharCode(c.charCodeAt(0) - 0xfee0))
+                          .replace(/[^\d]/g, '')
+                          .slice(0, 4);
                         setCountInput(v);
                         setErrorMsg('');
                       }}
@@ -826,7 +889,7 @@ export default function ReportWizard({
                     onChange={(e) => setNormalNote(e.target.value)}
                     maxLength={60}
                     placeholder="沒有可留空"
-                    className="w-full h-11 px-4 rounded-2xl bg-[#F6F3EC] text-sm text-[#1E2B2A] placeholder:text-[#9AA8A5] border border-transparent focus:border-[#1F6E5C] focus:bg-white focus:outline-none transition"
+                    className="w-full h-11 px-4 rounded-2xl bg-[#F6F3EC] text-[16px] sm:text-sm text-[#1E2B2A] placeholder:text-[#9AA8A5] border border-transparent focus:border-[#1F6E5C] focus:bg-white focus:outline-none transition"
                   />
                 </div>
               </div>
@@ -867,7 +930,7 @@ export default function ReportWizard({
                     onChange={(e) => setSpecialNote(e.target.value)}
                     maxLength={60}
                     placeholder="例如：團友婚禮、營會"
-                    className="w-full h-11 px-4 rounded-2xl bg-[#F6F3EC] text-sm text-[#1E2B2A] border border-transparent focus:border-[#D98A2B] focus:bg-white focus:outline-none transition"
+                    className="w-full h-11 px-4 rounded-2xl bg-[#F6F3EC] text-[16px] sm:text-sm text-[#1E2B2A] border border-transparent focus:border-[#D98A2B] focus:bg-white focus:outline-none transition"
                   />
                 </div>
               </div>
@@ -919,7 +982,7 @@ export default function ReportWizard({
             aria-modal="true"
             aria-label="報數成功，願主祝福你"
           >
-          <div className="animate-pop-in w-full max-w-[400px] bg-white rounded-[32px] p-6 shadow-2xl border border-[#E8E3D9] text-center relative overflow-hidden">
+          <div className="animate-pop-in w-full max-w-[400px] max-h-[90dvh] overflow-y-auto overscroll-contain bg-white rounded-[32px] p-5 sm:p-6 shadow-2xl border border-[#E8E3D9] text-center relative">
             {/* 頂部柔光 */}
             <div
               className="absolute inset-x-0 top-0 h-32 pointer-events-none"

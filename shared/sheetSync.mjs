@@ -14,9 +14,15 @@ export function extractSpreadsheetId(input) {
   return null;
 }
 
+function toHalfWidthDigits(str) {
+  return String(str || '').replace(/[０-９]/g, (c) =>
+    String.fromCharCode(c.charCodeAt(0) - 0xfee0)
+  );
+}
+
 export function parseTabYearMonth(tabName) {
-  const s = String(tabName || '').trim();
-  const m4 = s.match(/(20\d{2})\s*年\s*(\d{1,2})\s*月/);
+  const s = toHalfWidthDigits(tabName).trim();
+  const m4 = s.match(/(20\d{2})\s*[年/\-.]\s*(\d{1,2})\s*月?/);
   if (m4) {
     const year = Number(m4[1]);
     const month = Number(m4[2]);
@@ -79,10 +85,12 @@ export function parseCsv(text) {
 
 export function parseSheetCell(raw) {
   if (raw === null || raw === undefined) return null;
-  const text = String(raw).trim();
+  const text = toHalfWidthDigits(raw).trim();
   if (!text || ['/', '~', '～', '--', '-', '—'].includes(text)) return null;
-  if (/^\d+$/.test(text)) {
-    const num = parseInt(text, 10);
+  // 支援純數字或「28人」格式
+  const pureNum = text.match(/^(\d+)\s*人?$/);
+  if (pureNum) {
+    const num = parseInt(pureNum[1], 10);
     if (num >= 0 && num <= 2000) {
       return { count: num, status: 'normal', note: '' };
     }
@@ -118,6 +126,7 @@ export async function fetchGoogleSheetTabs(sheetUrlOrId) {
 
   const htmlRes = await fetch(`https://docs.google.com/spreadsheets/d/${sheetId}/htmlview`, {
     headers: { 'User-Agent': 'TPBC-Attendance-Sync/1.0' },
+    signal: AbortSignal.timeout(15000),
   });
 
   if (!htmlRes.ok) {
@@ -171,7 +180,7 @@ export async function fetchAndParseSheetMonth({ sheetUrlOrId, gid = null, sheetN
   if (gid) {
     const res = await fetch(
       `https://docs.google.com/spreadsheets/d/${sheetId}/export?format=csv&gid=${encodeURIComponent(gid)}`,
-      { headers: { 'User-Agent': 'TPBC-Attendance-Sync/1.0' } }
+      { headers: { 'User-Agent': 'TPBC-Attendance-Sync/1.0' }, signal: AbortSignal.timeout(15000) }
     );
     if (!res.ok) {
       throw new Error(`無法匯出工作表 CSV（HTTP ${res.status}），請確認試算表公開檢視權限。`);
@@ -181,7 +190,7 @@ export async function fetchAndParseSheetMonth({ sheetUrlOrId, gid = null, sheetN
     usedMethod = 'gviz_csv';
     const res = await fetch(
       `https://docs.google.com/spreadsheets/d/${sheetId}/gviz/tq?tqx=out:csv&headers=0&sheet=${encodeURIComponent(sheetName)}`,
-      { headers: { 'User-Agent': 'TPBC-Attendance-Sync/1.0' } }
+      { headers: { 'User-Agent': 'TPBC-Attendance-Sync/1.0' }, signal: AbortSignal.timeout(15000) }
     );
     if (!res.ok) {
       throw new Error(`找不到工作表「${sheetName}」（HTTP ${res.status}）`);
@@ -206,9 +215,9 @@ export async function fetchAndParseSheetMonth({ sheetUrlOrId, gid = null, sheetN
     const cols = rows[r];
     const foundWeeks = {};
     for (let c = 0; c < cols.length; c++) {
-      const cell = String(cols[c] || '').replace(/\s+/g, '');
-      const wm = cell.match(/^第([1-5])週$/);
-      if (wm) foundWeeks[Number(wm[1])] = c;
+      const cell = toHalfWidthDigits(cols[c]).replace(/\s+/g, '').toUpperCase();
+      const wm = cell.match(/^(?:第([1-5])[週周]|W([1-5]))$/);
+      if (wm) foundWeeks[Number(wm[1] || wm[2])] = c;
     }
     if (Object.keys(foundWeeks).length >= 3) {
       headerRowIdx = r;
@@ -268,7 +277,7 @@ export async function fetchAndParseSheetMonth({ sheetUrlOrId, gid = null, sheetN
     throw new Error('無法判定工作表的年份與月份');
   }
 
-  const parsedRecords = [];
+  const parsedMap = new Map();
   const unmatchedNames = [];
 
   for (let r = headerRowIdx + 1; r < rows.length; r++) {
@@ -290,7 +299,8 @@ export async function fetchAndParseSheetMonth({ sheetUrlOrId, gid = null, sheetN
       if (colIdx === undefined || colIdx >= cols.length) continue;
       const parsed = parseSheetCell(cols[colIdx]);
       if (!parsed) continue;
-      parsedRecords.push({
+      // 依 (fellowshipId, week) 去重，避免工作表重複列導致重複寫入或鍵值衝突
+      parsedMap.set(`${fellowship.id}-${w}`, {
         fellowshipId: fellowship.id,
         fellowshipName: fellowship.name,
         zone: fellowship.zone,
@@ -309,7 +319,7 @@ export async function fetchAndParseSheetMonth({ sheetUrlOrId, gid = null, sheetN
     usedMethod,
     year: resolvedYear,
     month: resolvedMonth,
-    parsedRecords,
+    parsedRecords: Array.from(parsedMap.values()),
     unmatchedNames,
   };
 }

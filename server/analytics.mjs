@@ -2,6 +2,8 @@ import { getDb, getSetting, setSetting } from './db.mjs';
 import {
   MONTH_LOCK_SETTINGS_KEY,
   formatYearMonthKey,
+  getHongKongToday,
+  escapeCsvCell,
   parseLockOverrides,
   evaluateMonthLock,
 } from '../shared/monthLock.mjs';
@@ -153,16 +155,21 @@ export function getFellowshipMonthState(fellowshipId, year, month) {
  */
 export function getPublicStats({ fellowshipId = null, year = null } = {}) {
   const db = getDb();
+  const hkToday = getHongKongToday();
+  const maxCurYm = hkToday.year * 12 + hkToday.month;
 
   const availableYears = db
     .prepare('SELECT DISTINCT year FROM attendance_records ORDER BY year ASC')
     .all()
     .map((r) => r.year);
 
+  const nonFutureYears = availableYears.filter((y) => y <= hkToday.year);
+  const defaultYear =
+    nonFutureYears[nonFutureYears.length - 1] ||
+    availableYears[availableYears.length - 1] ||
+    hkToday.year;
   const targetYear =
-    year && availableYears.includes(Number(year))
-      ? Number(year)
-      : availableYears[availableYears.length - 1] || 2026;
+    year && availableYears.includes(Number(year)) ? Number(year) : defaultYear;
 
   // 1. 全教會各月平均總出席趨勢（依牧區分層，不含個別團契排名）
   const zoneMonthlyRows = db
@@ -201,12 +208,14 @@ export function getPublicStats({ fellowshipId = null, year = null } = {}) {
         month: row.month,
         label: `${String(row.year).slice(2)}年${row.month}月`,
         zones: { 樂齡: 0, 婦女: 0, 成青: 0, 少年: 0 },
+        zoneReported: { 樂齡: 0, 婦女: 0, 成青: 0, 少年: 0 },
         total: 0,
         reportingFellowships: 0,
       });
     }
     const entry = ymMap.get(key);
     entry.zones[row.zone] = row.zone_total;
+    entry.zoneReported[row.zone] = row.reporting_fellowships;
     entry.total = round1(entry.total + row.zone_total);
     entry.reportingFellowships += row.reporting_fellowships;
   }
@@ -226,6 +235,8 @@ export function getPublicStats({ fellowshipId = null, year = null } = {}) {
       成青: found ? found.zones['成青'] : 0,
       少年: found ? found.zones['少年'] : 0,
       total: found ? found.total : 0,
+      reportingFellowships: found ? found.reportingFellowships : 0,
+      zoneReported: found ? found.zoneReported : { 樂齡: 0, 婦女: 0, 成青: 0, 少年: 0 },
     };
   });
 
@@ -244,11 +255,11 @@ export function getPublicStats({ fellowshipId = null, year = null } = {}) {
     .prepare(`
       SELECT year, month
       FROM attendance_records
-      WHERE status = 'normal' AND count IS NOT NULL
+      WHERE (year * 12 + month) <= ?
       ORDER BY year DESC, month DESC
       LIMIT 1
     `)
-    .get() || { year: 2026, month: 12 };
+    .get(maxCurYm) || { year: hkToday.year, month: hkToday.month };
 
   const activeTotal = db
     .prepare('SELECT COUNT(*) AS cnt FROM fellowships WHERE is_active = 1')
@@ -263,14 +274,16 @@ export function getPublicStats({ fellowshipId = null, year = null } = {}) {
     `)
     .get(latestActiveYm.year, latestActiveYm.month).cnt;
 
-  // 目標年度各牧區平均人數分佈（只取有數據的月份）
+  // 目標年度各牧區平均人數分佈（依實際有報數月份計平均）
   const zoneAverages = ZONES.map((z) => {
-    const vals = yearZoneBars.map((b) => b[z]).filter((v) => v > 0);
+    const vals = yearZoneBars.filter((b) => (b.zoneReported?.[z] || 0) > 0).map((b) => b[z]);
     const avg = vals.length ? round1(vals.reduce((a, b) => a + b, 0) / vals.length) : 0;
     return { zone: z, avg };
   });
 
-  const churchYearMonthlyTotals = yearZoneBars.map((b) => b.total).filter((v) => v > 0);
+  const churchYearMonthlyTotals = yearZoneBars
+    .filter((b) => b.reportingFellowships > 0)
+    .map((b) => b.total);
   const churchYearAvg = churchYearMonthlyTotals.length
     ? round1(
         churchYearMonthlyTotals.reduce((a, b) => a + b, 0) / churchYearMonthlyTotals.length
@@ -398,15 +411,16 @@ export function getPublicStats({ fellowshipId = null, year = null } = {}) {
           desc: `單週最高達 ${targetYearTotals.year_peak} 人齊聚`,
         });
       }
-      const yearsActive = Object.entries(threeYearOverlay).filter(([, arr]) =>
-        arr.some((v) => v !== null)
-      ).length;
-      if (yearsActive >= 3) {
+      const activeYearKeys = Object.entries(threeYearOverlay)
+        .filter(([, arr]) => arr.some((v) => v !== null))
+        .map(([y]) => Number(y))
+        .sort((a, b) => a - b);
+      if (activeYearKeys.length >= 3) {
         badges.push({
           id: 'three_years',
           icon: 'award',
-          title: '三年同行見證',
-          desc: '連續 2024–2026 持續記錄團契成長',
+          title: `${activeYearKeys.length}年同行見證`,
+          desc: `連續 ${activeYearKeys[0]}–${activeYearKeys[activeYearKeys.length - 1]} 持續記錄團契成長`,
         });
       } else {
         badges.push({
@@ -459,6 +473,7 @@ export function getPublicStats({ fellowshipId = null, year = null } = {}) {
  */
 export function getAdminAnalytics({ mode = 'yoy_25_26', zone = 'all' } = {}) {
   const db = getDb();
+  const hkToday = getHongKongToday();
   const fellowships = db
     .prepare(`
       SELECT id, name, zone, zone_order, sort_order, is_active
@@ -467,7 +482,6 @@ export function getAdminAnalytics({ mode = 'yoy_25_26', zone = 'all' } = {}) {
     `)
     .all();
 
-  // 取得每團每年的月平均總覽
   const monthlyRows = db
     .prepare(`
       SELECT fellowship_id, year, month, AVG(count) AS m_avg, COUNT(*) AS w_cnt
@@ -477,14 +491,54 @@ export function getAdminAnalytics({ mode = 'yoy_25_26', zone = 'all' } = {}) {
     `)
     .all();
 
-  // 依團契整理
+  const anyReportedRows = db
+    .prepare('SELECT DISTINCT fellowship_id, year, month FROM attendance_records')
+    .all();
+
   const byFellowship = new Map();
+  const ymFellowshipCounts = new Map();
   for (const r of monthlyRows) {
-    if (!byFellowship.has(r.fellowship_id)) {
-      byFellowship.set(r.fellowship_id, []);
-    }
+    if (!byFellowship.has(r.fellowship_id)) byFellowship.set(r.fellowship_id, []);
     byFellowship.get(r.fellowship_id).push(r);
+    const ymKey = `${r.year}-${String(r.month).padStart(2, '0')}`;
+    ymFellowshipCounts.set(ymKey, (ymFellowshipCounts.get(ymKey) || 0) + 1);
   }
+
+  const reportedMonthsByF = new Map();
+  for (const r of anyReportedRows) {
+    const k = `${r.fellowship_id}-${r.year}`;
+    reportedMonthsByF.set(k, (reportedMonthsByF.get(k) || 0) + 1);
+  }
+
+  const yearCounts = new Map();
+  for (const r of monthlyRows) {
+    if (r.year <= hkToday.year) yearCounts.set(r.year, (yearCounts.get(r.year) || 0) + 1);
+  }
+  const activeYearsDesc = Array.from(yearCounts.entries())
+    .filter(([, cnt]) => cnt >= 10)
+    .map(([y]) => y)
+    .sort((a, b) => b - a);
+  const latestYear = activeYearsDesc[0] || hkToday.year;
+  const prevYear = latestYear - 1;
+  const twoYearsAgo = latestYear - 2;
+  const displayYears = [twoYearsAgo, prevYear, latestYear];
+
+  const fullYms = Array.from(ymFellowshipCounts.entries())
+    .filter(([, cnt]) => cnt >= 12)
+    .map(([k]) => k.split('-').map(Number))
+    .filter(([y, m]) => y * 12 + m <= hkToday.year * 12 + hkToday.month)
+    .sort((a, b) => a[0] - b[0] || a[1] - b[1]);
+
+  const recent3mPairs = fullYms.slice(-3);
+  const prev3mPairs = fullYms.slice(-6, -3);
+  const fmtPairSpan = (pairs) =>
+    pairs.length
+      ? `${pairs[0][0] === pairs[pairs.length - 1][0] ? `${pairs[0][0]} ` : ''}${pairs[0][1]}–${pairs[pairs.length - 1][1]}月`
+      : '—';
+
+  const latestYearFullMonths = fullYms.filter(([y]) => y === latestYear).map(([, m]) => m);
+  const samePeriodMaxMonth = latestYearFullMonths.length ? Math.max(...latestYearFullMonths) : 11;
+  const minWatchMonths = Math.max(1, Math.floor(samePeriodMaxMonth * 0.55));
 
   const calcYearAvg = (rows, y, maxMonth = 12) => {
     const filtered = rows.filter((r) => r.year === y && r.month <= maxMonth);
@@ -492,8 +546,8 @@ export function getAdminAnalytics({ mode = 'yoy_25_26', zone = 'all' } = {}) {
     return round1(filtered.reduce((s, r) => s + r.m_avg, 0) / filtered.length);
   };
 
-  // 近期 3 個月 vs 前 3 個月（或去年同期）
   const calcPeriodAvg = (rows, yearMonths) => {
+    if (!yearMonths.length) return null;
     const set = new Set(yearMonths.map(([y, m]) => `${y}-${m}`));
     const filtered = rows.filter((r) => set.has(`${r.year}-${r.month}`));
     if (!filtered.length) return null;
@@ -504,46 +558,35 @@ export function getAdminAnalytics({ mode = 'yoy_25_26', zone = 'all' } = {}) {
     .filter((f) => zone === 'all' || f.zone === zone)
     .map((f) => {
       const rows = byFellowship.get(f.id) || [];
-      const avg2024 = calcYearAvg(rows, 2024);
-      const avg2025 = calcYearAvg(rows, 2025);
-      const avg2026 = calcYearAvg(rows, 2026);
-      const avg2025JanNov = calcYearAvg(rows, 2025, 11);
-      const avg2026JanNov = calcYearAvg(rows, 2026, 11);
-
-      // 近 3 個完整月份 (2026年9-11月) vs 前 3 個月 (2026年6-8月)
-      const recent3m = calcPeriodAvg(rows, [
-        [2026, 9],
-        [2026, 10],
-        [2026, 11],
-      ]);
-      const prev3m = calcPeriodAvg(rows, [
-        [2026, 6],
-        [2026, 7],
-        [2026, 8],
-      ]);
-
-      const monthsReported2026 = rows.filter((r) => r.year === 2026).length;
+      const avgY0 = calcYearAvg(rows, twoYearsAgo);
+      const avgY1 = calcYearAvg(rows, prevYear);
+      const avgY2 = calcYearAvg(rows, latestYear);
+      const avgPrevSame = calcYearAvg(rows, prevYear, samePeriodMaxMonth);
+      const avgCurrSame = calcYearAvg(rows, latestYear, samePeriodMaxMonth);
+      const recent3m = calcPeriodAvg(rows, recent3mPairs);
+      const prev3m = calcPeriodAvg(rows, prev3mPairs);
+      const monthsReportedLatest = reportedMonthsByF.get(`${f.id}-${latestYear}`) || 0;
 
       let baseVal = null;
       let currVal = null;
       let comparisonLabel = '';
 
       if (mode === 'yoy_25_26') {
-        baseVal = avg2025;
-        currVal = avg2026;
-        comparisonLabel = '2025 全年 vs 2026 迄今';
+        baseVal = avgY1;
+        currVal = avgY2;
+        comparisonLabel = `${prevYear} 全年 vs ${latestYear} 迄今`;
       } else if (mode === 'yoy_24_26') {
-        baseVal = avg2024;
-        currVal = avg2026;
-        comparisonLabel = '2024 全年 vs 2026 迄今';
+        baseVal = avgY0;
+        currVal = avgY2;
+        comparisonLabel = `${twoYearsAgo} 全年 vs ${latestYear} 迄今`;
       } else if (mode === 'recent_3m') {
         baseVal = prev3m;
         currVal = recent3m;
-        comparisonLabel = '2026 6–8月 vs 9–11月';
+        comparisonLabel = `${fmtPairSpan(prev3mPairs)} vs ${fmtPairSpan(recent3mPairs)}`;
       } else {
-        baseVal = avg2025JanNov;
-        currVal = avg2026JanNov;
-        comparisonLabel = '2025 vs 2026（1–11月同期）';
+        baseVal = avgPrevSame;
+        currVal = avgCurrSame;
+        comparisonLabel = `${prevYear} vs ${latestYear}（1–${samePeriodMaxMonth}月同期）`;
       }
 
       const delta =
@@ -565,12 +608,15 @@ export function getAdminAnalytics({ mode = 'yoy_25_26', zone = 'all' } = {}) {
         name: f.name,
         zone: f.zone,
         isActive: Boolean(f.is_active),
-        avg2024,
-        avg2025,
-        avg2026,
+        avg2024: calcYearAvg(rows, 2024),
+        avg2025: calcYearAvg(rows, 2025),
+        avg2026: calcYearAvg(rows, 2026),
+        yearAvgs: { [twoYearsAgo]: avgY0, [prevYear]: avgY1, [latestYear]: avgY2 },
+        avgLatest: avgY2,
         recent3m,
         prev3m,
-        monthsReported2026,
+        monthsReported2026: monthsReportedLatest,
+        monthsReportedLatest,
         baseVal,
         currVal,
         delta,
@@ -607,22 +653,33 @@ export function getAdminAnalytics({ mode = 'yoy_25_26', zone = 'all' } = {}) {
   const careWatchlist = matrix.filter(
     (m) =>
       m.isActive &&
-      ((m.pctChange !== null && m.pctChange <= -12) || m.monthsReported2026 <= 6)
+      ((m.pctChange !== null && m.pctChange <= -12) || m.monthsReportedLatest <= minWatchMonths)
   );
 
-  // 牧區增長對比
   const zoneSummary = ZONES.map((z) => {
     const items = matrix.filter((m) => m.zone === z && m.isActive);
-    const sum24 = round1(items.reduce((s, i) => s + (i.avg2024 || 0), 0));
-    const sum25 = round1(items.reduce((s, i) => s + (i.avg2025 || 0), 0));
-    const sum26 = round1(items.reduce((s, i) => s + (i.avg2026 || 0), 0));
-    const pct2526 = sum25 > 0 ? round1(((sum26 - sum25) / sum25) * 100) : null;
-    return { zone: z, count: items.length, sum24, sum25, sum26, pct2526 };
+    const sumY0 = round1(items.reduce((s, i) => s + (i.yearAvgs[twoYearsAgo] || 0), 0));
+    const sumY1 = round1(items.reduce((s, i) => s + (i.yearAvgs[prevYear] || 0), 0));
+    const sumY2 = round1(items.reduce((s, i) => s + (i.yearAvgs[latestYear] || 0), 0));
+    const pct = sumY1 > 0 ? round1(((sumY2 - sumY1) / sumY1) * 100) : null;
+    return { zone: z, count: items.length, sum24: sumY0, sum25: sumY1, sum26: sumY2, pct2526: pct };
   });
 
   return {
     mode,
     zone,
+    years: displayYears,
+    latestYear,
+    prevYear,
+    twoYearsAgo,
+    samePeriodMaxMonth,
+    minWatchMonths,
+    modeLabels: {
+      yoy_25_26: `${prevYear} vs ${latestYear}`,
+      yoy_24_26: `${twoYearsAgo} vs ${latestYear} (三年)`,
+      recent_3m: '近3月 vs 前3月',
+      same_period: `1–${samePeriodMaxMonth}月同期`,
+    },
     overview: {
       totalActive: matrix.filter((m) => m.isActive).length,
       growingCount: comparable.filter((m) => m.pctChange >= 5).length,
@@ -756,15 +813,7 @@ export function buildYearlyCsv(year) {
   }
   header.push('全年平均');
 
-  const escapeCsv = (val) => {
-    const s = val === null || val === undefined ? '' : String(val);
-    if (s.includes(',') || s.includes('"') || s.includes('\n')) {
-      return `"${s.replace(/"/g, '""')}"`;
-    }
-    return s;
-  };
-
-  const lines = [header.map(escapeCsv).join(',')];
+  const lines = [header.map(escapeCsvCell).join(',')];
 
   for (const f of fellowships) {
     const row = [f.zone, f.name];
@@ -795,7 +844,7 @@ export function buildYearlyCsv(year) {
         ? round1(monthAvgs.reduce((a, b) => a + b, 0) / monthAvgs.length)
         : '';
     row.push(yearAvg);
-    lines.push(row.map(escapeCsv).join(','));
+    lines.push(row.map(escapeCsvCell).join(','));
   }
 
   return '\uFEFF' + lines.join('\r\n');

@@ -20,15 +20,28 @@ export default function App() {
   const [prefillTarget, setPrefillTarget] = useState(null);
   const [communityPulse, setCommunityPulse] = useState(null);
 
+  const refreshCommunityPulse = useCallback(() => {
+    api
+      .getPublicStats()
+      .then((statsRes) => {
+        setCommunityPulse(statsRes.community || null);
+      })
+      .catch(console.error);
+  }, []);
+
   useEffect(() => {
     Promise.all([api.getFellowships(false), api.getPublicStats()])
       .then(([fRes, statsRes]) => {
         setFellowships(fRes.fellowships || []);
         setCommunityPulse(statsRes.community || null);
-        const savedId = Number(localStorage.getItem(SAVED_FELLOWSHIP_KEY));
-        if (savedId) {
-          const found = (fRes.fellowships || []).find((f) => f.id === savedId);
-          if (found) setSelectedFellowship(found);
+        try {
+          const savedId = Number(localStorage.getItem(SAVED_FELLOWSHIP_KEY));
+          if (savedId) {
+            const found = (fRes.fellowships || []).find((f) => f.id === savedId);
+            if (found) setSelectedFellowship(found);
+          }
+        } catch {
+          // 受限瀏覽環境略過
         }
       })
       .catch(console.error);
@@ -37,7 +50,11 @@ export default function App() {
   const handleSelectFellowship = useCallback((f) => {
     setSelectedFellowship(f);
     if (f?.id) {
-      localStorage.setItem(SAVED_FELLOWSHIP_KEY, String(f.id));
+      try {
+        localStorage.setItem(SAVED_FELLOWSHIP_KEY, String(f.id));
+      } catch {
+        // 受限瀏覽環境略過
+      }
     }
   }, []);
 
@@ -110,19 +127,26 @@ export default function App() {
             })}
           </nav>
 
-          {/* 低調隱藏的管理員入口按鈕（不打擾一般團友） */}
+          {/* 低調隱藏的管理員入口按鈕（不打擾一般團友，桌機與手機皆清晰可辨） */}
           <button
             type="button"
-            onClick={() => setActiveTab(activeTab === 'admin' ? 'report' : 'admin')}
-            className={`px-2.5 py-1.5 rounded-xl text-xs font-bold flex items-center gap-1 transition ${
+            onClick={() => {
+              if (activeTab === 'admin') {
+                setActiveTab('report');
+                refreshCommunityPulse();
+              } else {
+                setActiveTab('admin');
+              }
+            }}
+            className={`px-2.5 py-1.5 rounded-xl text-xs font-bold flex items-center gap-1 shrink-0 whitespace-nowrap transition ${
               activeTab === 'admin'
                 ? 'bg-[#1E2B2A] text-amber-300'
-                : 'text-[#8B9996] hover:text-[#1E2B2A] hover:bg-[#EFECE5]'
+                : 'text-[#738481] hover:text-[#1E2B2A] hover:bg-[#EFECE5]'
             }`}
             title="同工 / 管理員專區"
           >
-            <Lock className="w-3.5 h-3.5" />
-            <span className="hidden xs:inline">同工</span>
+            <Lock className="w-3.5 h-3.5 shrink-0" />
+            <span>同工</span>
           </button>
         </div>
       </header>
@@ -142,6 +166,7 @@ export default function App() {
             prefillTarget={prefillTarget}
             onClearPrefill={() => setPrefillTarget(null)}
             communityPulse={communityPulse}
+            onAttendanceSaved={refreshCommunityPulse}
           />
         )}
 
@@ -157,7 +182,13 @@ export default function App() {
         {activeTab === 'church' && <ChurchOverview />}
 
         {activeTab === 'admin' && (
-          <AdminPanel onClose={() => setActiveTab('report')} />
+          <AdminPanel
+            onClose={() => {
+              setActiveTab('report');
+              refreshCommunityPulse();
+            }}
+            onDataChanged={refreshCommunityPulse}
+          />
         )}
       </main>
 

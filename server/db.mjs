@@ -98,8 +98,10 @@ export function setSetting(key, value) {
 
 export function signAdminToken() {
   const secret = getSetting('token_secret');
+  const passHash = getSetting('admin_passcode_hash') || '';
   const payload = JSON.stringify({
     role: 'admin',
+    pv: passHash.slice(0, 12), // 綁定當前密碼雜湊前綴：更改密碼後舊 Token 立即失效
     exp: Date.now() + 1000 * 60 * 60 * 24 * 7, // 7 天有效
   });
   const encoded = Buffer.from(payload).toString('base64url');
@@ -110,16 +112,30 @@ export function signAdminToken() {
 export function verifyAdminToken(token) {
   if (!token || typeof token !== 'string' || !token.includes('.')) return false;
   const secret = getSetting('token_secret');
+  const passHash = getSetting('admin_passcode_hash') || '';
   const [encoded, sig] = token.split('.');
   const expectedSig = crypto.createHmac('sha256', secret).update(encoded).digest('base64url');
   if (sig.length !== expectedSig.length) return false;
   if (!crypto.timingSafeEqual(Buffer.from(sig), Buffer.from(expectedSig))) return false;
   try {
     const data = JSON.parse(Buffer.from(encoded, 'base64url').toString('utf8'));
-    return data.role === 'admin' && typeof data.exp === 'number' && data.exp > Date.now();
+    return (
+      data.role === 'admin' &&
+      data.pv === passHash.slice(0, 12) &&
+      typeof data.exp === 'number' &&
+      data.exp > Date.now()
+    );
   } catch {
     return false;
   }
+}
+
+export function safeEqualHash(a, b) {
+  if (typeof a !== 'string' || typeof b !== 'string') return false;
+  const ba = Buffer.from(a, 'utf8');
+  const bb = Buffer.from(b, 'utf8');
+  if (ba.length !== bb.length) return false;
+  return crypto.timingSafeEqual(ba, bb);
 }
 
 export function parseCellStatus(raw) {

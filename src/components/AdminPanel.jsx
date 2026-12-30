@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useCallback } from 'react';
+import React, { useState, useEffect, useCallback, useRef } from 'react';
 import { createPortal } from 'react-dom';
 import {
   ShieldCheck,
@@ -25,41 +25,49 @@ import {
 import { api, getStoredAdminToken, setStoredAdminToken } from '../api.js';
 import ResponsiveChart from './ResponsiveChart.jsx';
 import SheetSyncPanel from './SheetSyncPanel.jsx';
+import { getHongKongToday, parseStrictCount } from '../../shared/monthLock.mjs';
 
-export default function AdminPanel({ onClose }) {
+export default function AdminPanel({ onClose, onDataChanged }) {
+  const hkNow = getHongKongToday();
   const [authed, setAuthed] = useState(Boolean(getStoredAdminToken()));
   const [verifying, setVerifying] = useState(Boolean(getStoredAdminToken()));
   const [passcode, setPasscode] = useState('');
   const [loginError, setLoginError] = useState('');
   const [loggingIn, setLoggingIn] = useState(false);
 
-  // 管理員分頁：insights | matrix | board | settings
+  // 管理員分頁：insights | matrix | board | sync | settings
   const [tab, setTab] = useState('insights');
   const [mode, setMode] = useState('yoy_25_26');
   const [zone, setZone] = useState('all');
   const [analytics, setAnalytics] = useState(null);
   const [loadingAnalytics, setLoadingAnalytics] = useState(false);
+  const analyticsReqRef = useRef(0);
 
   // 全體矩陣排序與搜尋
   const [matrixQuery, setMatrixQuery] = useState('');
   const [matrixSort, setMatrixSort] = useState('pct_desc'); // pct_desc | pct_asc | avg26_desc | default
 
-  // 本月截數監察板
-  const [boardYear, setBoardYear] = useState(2026);
-  const [boardMonth, setBoardMonth] = useState(12);
+  // 本月截數監察板（動態預設香港當前年月）
+  const [boardYear, setBoardYear] = useState(hkNow.year);
+  const [boardMonth, setBoardMonth] = useState(hkNow.month);
   const [boardData, setBoardData] = useState(null);
   const [loadingBoard, setLoadingBoard] = useState(false);
   const [togglingLock, setTogglingLock] = useState(false);
+  const [boardError, setBoardError] = useState('');
   const [copiedWa, setCopiedWa] = useState(false);
+  const boardReqRef = useRef(0);
 
-  // 格子快速編輯彈窗
+  // 格子快速編輯彈窗（保留原本備註與 special 狀態）
   const [editingCell, setEditingCell] = useState(null);
   const [editValue, setEditValue] = useState('');
-  const [editMode, setEditMode] = useState('normal'); // normal | suspended | clear
+  const [editNote, setEditNote] = useState('');
+  const [editMode, setEditMode] = useState('normal'); // normal | suspended | special | clear
+  const [cellError, setCellError] = useState('');
 
   // 更改密碼與匯出
   const [newPasscode, setNewPasscode] = useState('');
   const [settingsMsg, setSettingsMsg] = useState('');
+  const [settingsError, setSettingsError] = useState('');
 
   useEffect(() => {
     if (!getStoredAdminToken()) return;
@@ -74,34 +82,54 @@ export default function AdminPanel({ onClose }) {
   }, []);
 
   const loadAnalytics = useCallback(async () => {
+    const reqId = ++analyticsReqRef.current;
     setLoadingAnalytics(true);
     try {
       const data = await api.getAdminAnalytics({ mode, zone });
-      setAnalytics(data);
+      if (analyticsReqRef.current === reqId) setAnalytics(data);
     } catch (err) {
       if (err.status === 401) {
         setStoredAdminToken('');
         setAuthed(false);
       }
     } finally {
-      setLoadingAnalytics(false);
+      if (analyticsReqRef.current === reqId) setLoadingAnalytics(false);
     }
   }, [mode, zone]);
 
   const loadBoard = useCallback(async () => {
+    const reqId = ++boardReqRef.current;
     setLoadingBoard(true);
+    setBoardError('');
     try {
       const data = await api.getAdminMonthlyBoard(boardYear, boardMonth);
-      setBoardData(data);
+      if (boardReqRef.current === reqId) setBoardData(data);
     } catch (err) {
       if (err.status === 401) {
         setStoredAdminToken('');
         setAuthed(false);
+      } else if (boardReqRef.current === reqId) {
+        setBoardError(err.message || '載入監察表失敗');
       }
     } finally {
-      setLoadingBoard(false);
+      if (boardReqRef.current === reqId) setLoadingBoard(false);
     }
   }, [boardYear, boardMonth]);
+
+  // 編輯格子彈窗開啟時鎖定背景捲動並支援 Escape 關閉
+  useEffect(() => {
+    if (!editingCell) return;
+    const prevOverflow = document.body.style.overflow;
+    document.body.style.overflow = 'hidden';
+    const onKeyDown = (e) => {
+      if (e.key === 'Escape') setEditingCell(null);
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => {
+      document.body.style.overflow = prevOverflow;
+      window.removeEventListener('keydown', onKeyDown);
+    };
+  }, [editingCell]);
 
   useEffect(() => {
     if (authed) {
@@ -140,16 +168,28 @@ export default function AdminPanel({ onClose }) {
   const handleCopyWhatsapp = async () => {
     if (!boardData?.whatsappReminder) return;
     try {
-      await navigator.clipboard.writeText(boardData.whatsappReminder);
+      if (navigator.clipboard?.writeText) {
+        await navigator.clipboard.writeText(boardData.whatsappReminder);
+      } else {
+        const ta = document.createElement('textarea');
+        ta.value = boardData.whatsappReminder;
+        ta.style.position = 'fixed';
+        ta.style.opacity = '0';
+        document.body.appendChild(ta);
+        ta.select();
+        document.execCommand('copy');
+        ta.remove();
+      }
       setCopiedWa(true);
       setTimeout(() => setCopiedWa(false), 2200);
     } catch {
-      // fallback
+      setBoardError('無法自動複製，請手動長按複製');
     }
   };
 
   const handleToggleMonthLock = async (action) => {
     setTogglingLock(true);
+    setBoardError('');
     try {
       const res = await api.adminSetMonthLock({
         year: boardYear,
@@ -158,7 +198,7 @@ export default function AdminPanel({ onClose }) {
       });
       setBoardData((prev) => (prev ? { ...prev, lockInfo: res.lockInfo } : prev));
     } catch (err) {
-      alert(err.message || '變更鎖定狀態失敗');
+      setBoardError(err.message || '變更鎖定狀態失敗');
     } finally {
       setTogglingLock(false);
     }
@@ -167,52 +207,74 @@ export default function AdminPanel({ onClose }) {
   const handleSaveCell = async (e) => {
     e.preventDefault();
     if (!editingCell) return;
+    setCellError('');
+
+    let payload;
+    if (editMode === 'clear') {
+      payload = {
+        fellowshipId: editingCell.fellowshipId,
+        year: boardYear,
+        month: boardMonth,
+        week: editingCell.week,
+        status: 'clear',
+      };
+    } else if (editMode === 'suspended' || editMode === 'special') {
+      payload = {
+        fellowshipId: editingCell.fellowshipId,
+        year: boardYear,
+        month: boardMonth,
+        week: editingCell.week,
+        status: editMode,
+        note: editValue.trim() || (editMode === 'suspended' ? '休團' : '特別聚會'),
+      };
+    } else {
+      const parsed = parseStrictCount(editValue);
+      if (parsed === null) {
+        setCellError('請輸入 0 至 2000 之間的有效整數人數');
+        return;
+      }
+      payload = {
+        fellowshipId: editingCell.fellowshipId,
+        year: boardYear,
+        month: boardMonth,
+        week: editingCell.week,
+        status: 'normal',
+        count: parsed,
+        note: editNote.trim(),
+      };
+    }
+
     try {
-      const payload =
-        editMode === 'clear'
-          ? {
-              fellowshipId: editingCell.fellowshipId,
-              year: boardYear,
-              month: boardMonth,
-              week: editingCell.week,
-              status: 'clear',
-            }
-          : editMode === 'suspended'
-          ? {
-              fellowshipId: editingCell.fellowshipId,
-              year: boardYear,
-              month: boardMonth,
-              week: editingCell.week,
-              status: 'suspended',
-              note: editValue.trim() || '休團',
-            }
-          : {
-              fellowshipId: editingCell.fellowshipId,
-              year: boardYear,
-              month: boardMonth,
-              week: editingCell.week,
-              status: 'normal',
-              count: parseInt(editValue, 10),
-              note: '',
-            };
       await api.adminUpdateRecord(payload);
       setEditingCell(null);
       loadBoard();
       loadAnalytics();
+      onDataChanged?.();
     } catch (err) {
-      alert(err.message || '更新失敗');
+      setCellError(err.message || '更新失敗，請再試一次');
     }
   };
 
   const handleChangePasscode = async (e) => {
     e.preventDefault();
     setSettingsMsg('');
+    setSettingsError('');
     try {
       const res = await api.adminChangePasscode(newPasscode);
+      if (res.token) setStoredAdminToken(res.token);
       setSettingsMsg(res.message || '密碼已更新');
       setNewPasscode('');
     } catch (err) {
-      setSettingsMsg(err.message || '更新失敗');
+      setSettingsError(err.message || '更新失敗');
+    }
+  };
+
+  const handleDownloadCsv = async (y) => {
+    setSettingsError('');
+    try {
+      await api.downloadAdminCsv(y);
+    } catch (err) {
+      setSettingsError(err.message || '匯出報表失敗，請重新登入後再試');
     }
   };
 
@@ -258,8 +320,7 @@ export default function AdminPanel({ onClose }) {
                 onChange={(e) => setPasscode(e.target.value)}
                 placeholder="請輸入同工專用管理密碼"
                 autoComplete="current-password"
-                autoFocus
-                className="w-full h-12 px-4 rounded-2xl bg-[#F6F3EC] text-[15px] border border-transparent focus:border-[#1E2B2A] focus:bg-white focus:outline-none transition"
+                className="w-full h-12 px-4 rounded-2xl bg-[#F6F3EC] text-[16px] sm:text-[15px] border border-transparent focus:border-[#1E2B2A] focus:bg-white focus:outline-none transition"
               />
             </div>
 
@@ -359,22 +420,35 @@ export default function AdminPanel({ onClose }) {
     .sort((a, b) => {
       if (matrixSort === 'pct_desc') return (b.pctChange ?? -999) - (a.pctChange ?? -999);
       if (matrixSort === 'pct_asc') return (a.pctChange ?? 999) - (b.pctChange ?? 999);
-      if (matrixSort === 'avg26_desc') return (b.avg2026 ?? -1) - (a.avg2026 ?? -1);
+      if (matrixSort === 'avg26_desc') return (b.avgLatest ?? b.avg2026 ?? -1) - (a.avgLatest ?? a.avg2026 ?? -1);
       return 0;
     });
+
+  const matrixYears = analytics?.years || [2024, 2025, 2026];
+  const latestMatrixYear = analytics?.latestYear || 2026;
+  const modeLabels = analytics?.modeLabels || {
+    yoy_25_26: '2025 vs 2026',
+    yoy_24_26: '2024 vs 2026 (三年)',
+    recent_3m: '近3月 vs 前3月',
+    same_period: '1–11月同期',
+  };
+  const boardMinYm = 2024 * 12 + 1;
+  const boardMaxYm = (hkNow.year + 1) * 12 + 12;
+  const canBoardPrev = boardYear * 12 + boardMonth > boardMinYm;
+  const canBoardNext = boardYear * 12 + boardMonth < boardMaxYm;
 
   return (
     <div className="space-y-4 animate-step-in">
       {/* 管理員頂部橫幅 */}
-      <div className="bg-[#1E2B2A] text-white rounded-[26px] p-4 shadow-md flex items-center justify-between gap-3">
-        <div className="flex items-center gap-3">
+      <div className="bg-[#1E2B2A] text-white rounded-[26px] p-4 shadow-md flex items-center justify-between gap-2.5">
+        <div className="flex items-center gap-2.5 sm:gap-3 min-w-0">
           <div className="w-10 h-10 rounded-xl bg-amber-400/20 text-amber-300 flex items-center justify-center shrink-0">
             <ShieldCheck className="w-5 h-5" />
           </div>
-          <div>
-            <div className="text-[15px] font-extrabold flex items-center gap-1.5">
-              <span>管理員牧養分析專區</span>
-              <span className="text-[10px] px-2 py-0.5 rounded-full bg-amber-400/20 text-amber-200 font-bold">
+          <div className="min-w-0">
+            <div className="text-[14px] sm:text-[15px] font-extrabold flex items-center gap-1.5 flex-wrap">
+              <span className="whitespace-nowrap">管理員牧養分析專區</span>
+              <span className="text-[10px] px-2 py-0.5 rounded-full bg-amber-400/20 text-amber-200 font-bold whitespace-nowrap shrink-0">
                 僅限內部
               </span>
             </div>
@@ -386,7 +460,7 @@ export default function AdminPanel({ onClose }) {
         <button
           type="button"
           onClick={handleLogout}
-          className="px-3 py-1.5 rounded-xl bg-white/10 hover:bg-white/20 text-xs font-bold flex items-center gap-1 shrink-0 transition"
+          className="px-3 py-1.5 rounded-xl bg-white/10 hover:bg-white/20 text-xs font-bold flex items-center gap-1 shrink-0 whitespace-nowrap transition"
         >
           <LogOut className="w-3.5 h-3.5" />
           <span>離開</span>
@@ -429,10 +503,10 @@ export default function AdminPanel({ onClose }) {
           <div className="bg-white rounded-2xl p-3.5 border border-[#E8E3D9] space-y-2.5">
             <div className="flex flex-wrap gap-1.5">
               {[
-                { id: 'yoy_25_26', label: '2025 vs 2026' },
-                { id: 'yoy_24_26', label: '2024 vs 2026 (三年)' },
-                { id: 'recent_3m', label: '近3月 vs 前3月' },
-                { id: 'same_period', label: '1–11月同期' },
+                { id: 'yoy_25_26', label: modeLabels.yoy_25_26 },
+                { id: 'yoy_24_26', label: modeLabels.yoy_24_26 },
+                { id: 'recent_3m', label: modeLabels.recent_3m },
+                { id: 'same_period', label: modeLabels.same_period },
               ].map((m) => (
                 <button
                   key={m.id}
@@ -578,8 +652,10 @@ export default function AdminPanel({ onClose }) {
               {analytics.careWatchlist?.length > 0 && (
                 <div className="bg-[#FFF9F2] rounded-[24px] p-4 border border-[#F2D5B0]">
                   <div className="flex items-center gap-2 text-sm font-extrabold text-[#96550D] mb-2.5">
-                    <AlertTriangle className="w-4 h-4" />
-                    <span>建議優先跟進關顧名單（跌幅 ≥12% 或本年報數 ≤6 個月）</span>
+                    <AlertTriangle className="w-4 h-4 shrink-0" />
+                    <span>
+                      建議優先跟進關顧名單（跌幅 ≥12% 或 {latestMatrixYear}年報數 ≤{analytics.minWatchMonths ?? 6} 個月）
+                    </span>
                   </div>
                   <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
                     {analytics.careWatchlist.map((c) => (
@@ -593,7 +669,7 @@ export default function AdminPanel({ onClose }) {
                             {c.zone}區
                           </span>
                           <div className="text-[11px] text-[#8B7356] mt-0.5 font-num">
-                            2026已報 {c.monthsReported2026} 個月 · 均 {c.avg2026 ?? '—'} 人
+                            {latestMatrixYear}已報 {c.monthsReportedLatest ?? c.monthsReported2026} 個月 · 均 {c.avgLatest ?? c.avg2026 ?? '—'} 人
                           </div>
                         </div>
                         {c.pctChange !== null && (
@@ -616,23 +692,23 @@ export default function AdminPanel({ onClose }) {
         <div className="bg-white rounded-[26px] p-4 border border-[#E8E3D9] space-y-3">
           <div className="flex flex-col sm:flex-row gap-2">
             <div className="relative flex-1">
-              <Search className="w-4 h-4 text-[#83928F] absolute left-3 top-1/2 -translate-y-1/2" />
+              <Search className="w-4 h-4 text-[#83928F] absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
               <input
                 type="text"
                 value={matrixQuery}
                 onChange={(e) => setMatrixQuery(e.target.value)}
                 placeholder="搜尋團契名稱或牧區…"
-                className="w-full h-10 pl-9 pr-3 rounded-xl bg-[#F5F2EB] text-xs focus:outline-none focus:bg-white focus:ring-2 focus:ring-[#1F6E5C]/30"
+                className="w-full h-11 pl-9 pr-3 rounded-xl bg-[#F5F2EB] text-[16px] sm:text-xs text-[#1E2B2A] focus:outline-none focus:bg-white focus:ring-2 focus:ring-[#1F6E5C]/30"
               />
             </div>
             <select
               value={matrixSort}
               onChange={(e) => setMatrixSort(e.target.value)}
-              className="h-10 px-3 rounded-xl bg-[#F5F2EB] text-xs font-bold text-[#394B48] focus:outline-none"
+              className="h-11 px-3 py-2 rounded-xl bg-[#F5F2EB] text-[16px] sm:text-xs leading-normal font-bold text-[#394B48] focus:outline-none focus:ring-2 focus:ring-[#1F6E5C]/30"
             >
               <option value="pct_desc">排序：增長率（高→低）</option>
               <option value="pct_asc">排序：縮減率（優先關顧）</option>
-              <option value="avg26_desc">排序：2026 人數（多→少）</option>
+              <option value="avg26_desc">排序：{latestMatrixYear} 人數（多→少）</option>
               <option value="default">排序：教會預設次序</option>
             </select>
           </div>
@@ -642,9 +718,11 @@ export default function AdminPanel({ onClose }) {
               <thead>
                 <tr className="text-[#738481] border-b border-[#EFECE5] text-left">
                   <th className="py-2 font-bold">團契 / 牧區</th>
-                  <th className="py-2 font-bold text-right">2024均</th>
-                  <th className="py-2 font-bold text-right">2025均</th>
-                  <th className="py-2 font-bold text-right">2026均</th>
+                  {matrixYears.map((y) => (
+                    <th key={y} className="py-2 font-bold text-right font-num">
+                      {y}均
+                    </th>
+                  ))}
                   <th className="py-2 font-bold text-right">變幅</th>
                 </tr>
               </thead>
@@ -664,15 +742,18 @@ export default function AdminPanel({ onClose }) {
                         {m.zone}區
                       </div>
                     </td>
-                    <td className="py-2.5 text-right font-num text-[#5C6E6B]">
-                      {m.avg2024 ?? '—'}
-                    </td>
-                    <td className="py-2.5 text-right font-num text-[#5C6E6B]">
-                      {m.avg2025 ?? '—'}
-                    </td>
-                    <td className="py-2.5 text-right font-num font-bold text-[#1E2B2A]">
-                      {m.avg2026 ?? '—'}
-                    </td>
+                    {matrixYears.map((y, idx) => (
+                      <td
+                        key={y}
+                        className={`py-2.5 text-right font-num ${
+                          idx === matrixYears.length - 1
+                            ? 'font-bold text-[#1E2B2A]'
+                            : 'text-[#5C6E6B]'
+                        }`}
+                      >
+                        {m.yearAvgs?.[y] ?? m[`avg${y}`] ?? '—'}
+                      </td>
+                    ))}
                     <td className="py-2.5 text-right font-num font-bold">
                       {m.pctChange === null ? (
                         <span className="text-[#9AA8A5]">
@@ -707,7 +788,9 @@ export default function AdminPanel({ onClose }) {
             <div className="flex items-center justify-between">
               <button
                 type="button"
+                disabled={!canBoardPrev}
                 onClick={() => {
+                  if (!canBoardPrev) return;
                   if (boardMonth === 1) {
                     setBoardYear((y) => y - 1);
                     setBoardMonth(12);
@@ -715,7 +798,8 @@ export default function AdminPanel({ onClose }) {
                     setBoardMonth((m) => m - 1);
                   }
                 }}
-                className="w-9 h-9 rounded-xl bg-[#F4F1EA] flex items-center justify-center"
+                className="w-9 h-9 rounded-xl bg-[#F4F1EA] flex items-center justify-center disabled:opacity-35"
+                aria-label="上一個月"
               >
                 <ChevronLeft className="w-4 h-4" />
               </button>
@@ -724,7 +808,9 @@ export default function AdminPanel({ onClose }) {
               </div>
               <button
                 type="button"
+                disabled={!canBoardNext}
                 onClick={() => {
+                  if (!canBoardNext) return;
                   if (boardMonth === 12) {
                     setBoardYear((y) => y + 1);
                     setBoardMonth(1);
@@ -732,11 +818,18 @@ export default function AdminPanel({ onClose }) {
                     setBoardMonth((m) => m + 1);
                   }
                 }}
-                className="w-9 h-9 rounded-xl bg-[#F4F1EA] flex items-center justify-center"
+                className="w-9 h-9 rounded-xl bg-[#F4F1EA] flex items-center justify-center disabled:opacity-35"
+                aria-label="下一個月"
               >
                 <ChevronRight className="w-4 h-4" />
               </button>
             </div>
+
+            {boardError && (
+              <div className="px-3 py-2 rounded-xl bg-rose-50 border border-rose-200 text-rose-700 text-xs font-semibold">
+                {boardError}
+              </div>
+            )}
 
             {boardData && (
               <div className="space-y-2.5 pt-1">
@@ -860,6 +953,7 @@ export default function AdminPanel({ onClose }) {
                           <button
                             type="button"
                             onClick={() => {
+                              setCellError('');
                               setEditingCell({
                                 fellowshipId: r.fellowshipId,
                                 name: r.name,
@@ -868,12 +962,19 @@ export default function AdminPanel({ onClose }) {
                               if (w.status === 'normal' && w.count !== null) {
                                 setEditMode('normal');
                                 setEditValue(String(w.count));
-                              } else if (w.status) {
+                                setEditNote(w.note || '');
+                              } else if (w.status === 'special') {
+                                setEditMode('special');
+                                setEditValue(w.note || '特別聚會');
+                                setEditNote('');
+                              } else if (w.status === 'suspended') {
                                 setEditMode('suspended');
                                 setEditValue(w.note || '休團');
+                                setEditNote('');
                               } else {
                                 setEditMode('normal');
                                 setEditValue('');
+                                setEditNote('');
                               }
                             }}
                             className={`min-w-[42px] h-8 px-1.5 rounded-lg font-num font-bold text-xs transition ${
@@ -910,6 +1011,7 @@ export default function AdminPanel({ onClose }) {
           onSynced={() => {
             loadAnalytics();
             if (boardData) loadBoard();
+            onDataChanged?.();
           }}
         />
       )}
@@ -930,7 +1032,7 @@ export default function AdminPanel({ onClose }) {
                 <button
                   key={y}
                   type="button"
-                  onClick={() => api.downloadAdminCsv(y)}
+                  onClick={() => handleDownloadCsv(y)}
                   className="py-3 rounded-2xl bg-[#E8F4F0] hover:bg-[#D4EBE3] text-[#1F6E5C] font-bold text-xs font-num flex items-center justify-center gap-1.5 transition active:scale-95"
                 >
                   <Download className="w-3.5 h-3.5" />
@@ -953,8 +1055,12 @@ export default function AdminPanel({ onClose }) {
               value={newPasscode}
               onChange={(e) => setNewPasscode(e.target.value)}
               placeholder="輸入新密碼（至少 4 個字元）"
-              className="w-full h-11 px-4 rounded-2xl bg-[#F6F3EC] text-sm focus:outline-none focus:bg-white focus:ring-2 focus:ring-[#1F6E5C]/30"
+              autoComplete="new-password"
+              className="w-full h-11 px-4 rounded-2xl bg-[#F6F3EC] text-[16px] sm:text-sm focus:outline-none focus:bg-white focus:ring-2 focus:ring-[#1F6E5C]/30"
             />
+            {settingsError && (
+              <p className="text-xs font-semibold text-rose-600">{settingsError}</p>
+            )}
             {settingsMsg && (
               <p className="text-xs font-semibold text-[#1F6E5C]">{settingsMsg}</p>
             )}
@@ -975,83 +1081,113 @@ export default function AdminPanel({ onClose }) {
           <div
             className="fixed inset-0 z-50 bg-black/45 flex items-center justify-center p-4"
             onClick={() => setEditingCell(null)}
+            role="dialog"
+            aria-modal="true"
+            aria-label="編輯週次報數"
           >
-          <form
-            onSubmit={handleSaveCell}
-            onClick={(e) => e.stopPropagation()}
-            className="animate-pop-in w-full max-w-[360px] bg-white rounded-3xl p-5 space-y-4 shadow-xl"
-          >
-            <div className="flex items-center justify-between">
-              <h4 className="font-extrabold text-[#1E2B2A] text-base">
-                {editingCell.name} · {boardYear}年{boardMonth}月 W{editingCell.week}
-              </h4>
-              <button
-                type="button"
-                onClick={() => setEditingCell(null)}
-                className="w-8 h-8 rounded-full bg-[#F4F1EA] flex items-center justify-center"
-              >
-                <X className="w-4 h-4" />
-              </button>
-            </div>
-
-            <div className="grid grid-cols-3 gap-1.5 bg-[#F4F1EA] p-1 rounded-xl">
-              {[
-                { id: 'normal', label: '人數' },
-                { id: 'suspended', label: '休團/備註' },
-                { id: 'clear', label: '清除' },
-              ].map((m) => (
-                <button
-                  key={m.id}
-                  type="button"
-                  onClick={() => setEditMode(m.id)}
-                  className={`py-2 rounded-lg text-xs font-bold ${
-                    editMode === m.id ? 'bg-white text-[#1F6E5C] shadow-2xs' : 'text-[#6A7B78]'
-                  }`}
-                >
-                  {m.label}
-                </button>
-              ))}
-            </div>
-
-            {editMode === 'normal' && (
-              <input
-                type="number"
-                min="0"
-                max="2000"
-                required
-                value={editValue}
-                onChange={(e) => setEditValue(e.target.value)}
-                placeholder="輸入人數"
-                autoFocus
-                className="w-full h-12 px-4 rounded-2xl bg-[#F6F3EC] text-lg font-bold font-num text-center"
-              />
-            )}
-
-            {editMode === 'suspended' && (
-              <input
-                type="text"
-                value={editValue}
-                onChange={(e) => setEditValue(e.target.value)}
-                placeholder="例如：休團、紅雨、假期"
-                autoFocus
-                className="w-full h-11 px-4 rounded-2xl bg-[#F6F3EC] text-sm"
-              />
-            )}
-
-            {editMode === 'clear' && (
-              <p className="text-xs text-rose-600 text-center py-2">
-                將會刪除此週次的報數紀錄，恢復為未填寫狀態。
-              </p>
-            )}
-
-            <button
-              type="submit"
-              className="w-full h-11 rounded-2xl bg-[#1F6E5C] text-white text-sm font-bold"
+            <form
+              onSubmit={handleSaveCell}
+              onClick={(e) => e.stopPropagation()}
+              className="animate-pop-in w-full max-w-[360px] bg-white rounded-3xl p-5 space-y-4 shadow-xl"
             >
-              儲存變更
-            </button>
-          </form>
-        </div>,
+              <div className="flex items-center justify-between">
+                <h4 className="font-extrabold text-[#1E2B2A] text-base">
+                  {editingCell.name} · {boardYear}年{boardMonth}月 W{editingCell.week}
+                </h4>
+                <button
+                  type="button"
+                  onClick={() => setEditingCell(null)}
+                  className="w-8 h-8 rounded-full bg-[#F4F1EA] flex items-center justify-center"
+                  aria-label="關閉視窗"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+
+              <div className="grid grid-cols-4 gap-1 bg-[#F4F1EA] p-1 rounded-xl">
+                {[
+                  { id: 'normal', label: '人數' },
+                  { id: 'suspended', label: '休團' },
+                  { id: 'special', label: '特別' },
+                  { id: 'clear', label: '清除' },
+                ].map((m) => (
+                  <button
+                    key={m.id}
+                    type="button"
+                    onClick={() => {
+                      setEditMode(m.id);
+                      setCellError('');
+                    }}
+                    className={`py-2 rounded-lg text-xs font-bold ${
+                      editMode === m.id ? 'bg-white text-[#1F6E5C] shadow-2xs' : 'text-[#6A7B78]'
+                    }`}
+                  >
+                    {m.label}
+                  </button>
+                ))}
+              </div>
+
+              {editMode === 'normal' && (
+                <div className="space-y-2.5">
+                  <input
+                    type="text"
+                    inputMode="numeric"
+                    pattern="[0-9]*"
+                    required
+                    value={editValue}
+                    onChange={(e) => {
+                      const v = e.target.value
+                        .replace(/[０-９]/g, (c) => String.fromCharCode(c.charCodeAt(0) - 0xfee0))
+                        .replace(/[^\d]/g, '')
+                        .slice(0, 4);
+                      setEditValue(v);
+                      setCellError('');
+                    }}
+                    placeholder="輸入人數（0–2000）"
+                    className="w-full h-12 px-4 rounded-2xl bg-[#F6F3EC] text-lg font-bold font-num text-center"
+                  />
+                  <input
+                    type="text"
+                    value={editNote}
+                    onChange={(e) => setEditNote(e.target.value)}
+                    maxLength={60}
+                    placeholder="備註（選填，保留原備註）"
+                    className="w-full h-10 px-3.5 rounded-xl bg-[#F6F3EC] text-[16px] sm:text-xs text-[#1E2B2A]"
+                  />
+                </div>
+              )}
+
+              {(editMode === 'suspended' || editMode === 'special') && (
+                <input
+                  type="text"
+                  value={editValue}
+                  onChange={(e) => setEditValue(e.target.value)}
+                  maxLength={60}
+                  placeholder={editMode === 'suspended' ? '例如：休團、紅雨、假期' : '例如：營會、聯合聚會、外展'}
+                  className="w-full h-11 px-4 rounded-2xl bg-[#F6F3EC] text-[16px] sm:text-sm"
+                />
+              )}
+
+              {editMode === 'clear' && (
+                <p className="text-xs text-rose-600 text-center py-2">
+                  將會刪除此週次的報數紀錄，恢復為未填寫狀態。
+                </p>
+              )}
+
+              {cellError && (
+                <div className="px-3 py-2 rounded-xl bg-rose-50 border border-rose-200 text-rose-700 text-xs font-semibold text-center">
+                  {cellError}
+                </div>
+              )}
+
+              <button
+                type="submit"
+                className="w-full h-11 rounded-2xl bg-[#1F6E5C] text-white text-sm font-bold"
+              >
+                儲存變更
+              </button>
+            </form>
+          </div>,
           document.body
         )}
     </div>

@@ -2,7 +2,10 @@ import { BLESSING_VERSES } from '../data/historical-fellowships.mjs';
 import {
   MONTH_LOCK_SETTINGS_KEY,
   formatYearMonthKey,
+  getHongKongToday,
   parseLockOverrides,
+  parseStrictCount,
+  escapeCsvCell,
   evaluateMonthLock,
 } from '../shared/monthLock.mjs';
 import {
@@ -124,10 +127,21 @@ async function getHmacKey(secret) {
   );
 }
 
+async function getCurrentPasscodeHash(env) {
+  return (
+    (await getSetting(env.DB, 'admin_passcode_hash')) ||
+    (await hashPasscode(env.ADMIN_PASSCODE || 'tpbc2026'))
+  );
+}
+
 async function signAdminToken(env) {
-  const secret = await getOrInitTokenSecret(env);
+  const [secret, passHash] = await Promise.all([
+    getOrInitTokenSecret(env),
+    getCurrentPasscodeHash(env),
+  ]);
   const payload = JSON.stringify({
     role: 'admin',
+    pv: passHash.slice(0, 12), // 綁定當前密碼雜湊前綴：更改密碼後舊憑證立即失效
     exp: Date.now() + 1000 * 60 * 60 * 24 * 7,
   });
   const encoded = base64UrlEncode(encoder.encode(payload));
@@ -141,14 +155,22 @@ async function verifyAdminToken(env, token) {
   const [encoded, sig] = token.split('.');
   if (!encoded || !sig) return false;
   try {
-    const secret = await getOrInitTokenSecret(env);
+    const [secret, passHash] = await Promise.all([
+      getOrInitTokenSecret(env),
+      getCurrentPasscodeHash(env),
+    ]);
     const key = await getHmacKey(secret);
     const sigBytes = base64UrlDecode(sig);
     const valid = await crypto.subtle.verify('HMAC', key, sigBytes, encoder.encode(encoded));
     if (!valid) return false;
     const payloadStr = new TextDecoder().decode(base64UrlDecode(encoded));
     const data = JSON.parse(payloadStr);
-    return data.role === 'admin' && typeof data.exp === 'number' && data.exp > Date.now();
+    return (
+      data.role === 'admin' &&
+      data.pv === passHash.slice(0, 12) &&
+      typeof data.exp === 'number' &&
+      data.exp > Date.now()
+    );
   } catch {
     return false;
   }
@@ -273,6 +295,8 @@ async function getFellowshipMonthState(db, fellowshipId, year, month) {
 }
 
 async function getPublicStats(db, { fellowshipId = null, year = null } = {}) {
+  const hkToday = getHongKongToday();
+  const maxCurYm = hkToday.year * 12 + hkToday.month;
   const [yearsRes, zoneMonthlyRes, communityTotals, latestActiveYmRow, activeTotalRow] =
     await Promise.all([
       db.prepare('SELECT DISTINCT year FROM attendance_records ORDER BY year ASC').all(),
@@ -302,21 +326,25 @@ async function getPublicStats(db, { fellowshipId = null, year = null } = {}) {
         .prepare(
           `SELECT year, month
            FROM attendance_records
-           WHERE status = 'normal' AND count IS NOT NULL
+           WHERE (year * 12 + month) <= ?
            ORDER BY year DESC, month DESC
            LIMIT 1`
         )
+        .bind(maxCurYm)
         .first(),
       db.prepare('SELECT COUNT(*) AS cnt FROM fellowships WHERE is_active = 1').first(),
     ]);
 
   const availableYears = (yearsRes.results || []).map((r) => r.year);
+  const nonFutureYears = availableYears.filter((y) => y <= hkToday.year);
+  const defaultYear =
+    nonFutureYears[nonFutureYears.length - 1] ||
+    availableYears[availableYears.length - 1] ||
+    hkToday.year;
   const targetYear =
-    year && availableYears.includes(Number(year))
-      ? Number(year)
-      : availableYears[availableYears.length - 1] || 2026;
+    year && availableYears.includes(Number(year)) ? Number(year) : defaultYear;
 
-  const latestActiveYm = latestActiveYmRow || { year: 2026, month: 12 };
+  const latestActiveYm = latestActiveYmRow || { year: hkToday.year, month: hkToday.month };
   const latestMonthReportedRow = await db
     .prepare(
       `SELECT COUNT(DISTINCT ar.fellowship_id) AS cnt
@@ -337,12 +365,14 @@ async function getPublicStats(db, { fellowshipId = null, year = null } = {}) {
         month: row.month,
         label: `${String(row.year).slice(2)}年${row.month}月`,
         zones: { 樂齡: 0, 婦女: 0, 成青: 0, 少年: 0 },
+        zoneReported: { 樂齡: 0, 婦女: 0, 成青: 0, 少年: 0 },
         total: 0,
         reportingFellowships: 0,
       });
     }
     const entry = ymMap.get(key);
     entry.zones[row.zone] = row.zone_total;
+    entry.zoneReported[row.zone] = row.reporting_fellowships;
     entry.total = round1(entry.total + row.zone_total);
     entry.reportingFellowships += row.reporting_fellowships;
   }
@@ -360,15 +390,19 @@ async function getPublicStats(db, { fellowshipId = null, year = null } = {}) {
       成青: found ? found.zones['成青'] : 0,
       少年: found ? found.zones['少年'] : 0,
       total: found ? found.total : 0,
+      reportingFellowships: found ? found.reportingFellowships : 0,
+      zoneReported: found ? found.zoneReported : { 樂齡: 0, 婦女: 0, 成青: 0, 少年: 0 },
     };
   });
 
   const zoneAverages = ZONES.map((z) => {
-    const vals = yearZoneBars.map((b) => b[z]).filter((v) => v > 0);
+    const vals = yearZoneBars.filter((b) => (b.zoneReported?.[z] || 0) > 0).map((b) => b[z]);
     return { zone: z, avg: vals.length ? round1(vals.reduce((a, b) => a + b, 0) / vals.length) : 0 };
   });
 
-  const churchYearMonthlyTotals = yearZoneBars.map((b) => b.total).filter((v) => v > 0);
+  const churchYearMonthlyTotals = yearZoneBars
+    .filter((b) => b.reportingFellowships > 0)
+    .map((b) => b.total);
   const churchYearAvg = churchYearMonthlyTotals.length
     ? round1(churchYearMonthlyTotals.reduce((a, b) => a + b, 0) / churchYearMonthlyTotals.length)
     : 0;
@@ -481,15 +515,16 @@ async function getPublicStats(db, { fellowshipId = null, year = null } = {}) {
           desc: `單週最高達 ${targetYearTotals.year_peak} 人齊聚`,
         });
       }
-      const yearsActive = Object.values(threeYearOverlay).filter((arr) =>
-        arr.some((v) => v !== null)
-      ).length;
-      if (yearsActive >= 3) {
+      const activeYearKeys = Object.entries(threeYearOverlay)
+        .filter(([, arr]) => arr.some((v) => v !== null))
+        .map(([y]) => Number(y))
+        .sort((a, b) => a - b);
+      if (activeYearKeys.length >= 3) {
         badges.push({
           id: 'three_years',
           icon: 'award',
-          title: '三年同行見證',
-          desc: '連續 2024–2026 持續記錄團契成長',
+          title: `${activeYearKeys.length}年同行見證`,
+          desc: `連續 ${activeYearKeys[0]}–${activeYearKeys[activeYearKeys.length - 1]} 持續記錄團契成長`,
         });
       } else {
         badges.push({
@@ -541,7 +576,8 @@ async function getPublicStats(db, { fellowshipId = null, year = null } = {}) {
 }
 
 async function getAdminAnalytics(db, { mode = 'yoy_25_26', zone = 'all' } = {}) {
-  const [fRes, mRes] = await Promise.all([
+  const hkToday = getHongKongToday();
+  const [fRes, mRes, anyReportedRes] = await Promise.all([
     db
       .prepare(
         `SELECT id, name, zone, zone_order, sort_order, is_active
@@ -557,14 +593,68 @@ async function getAdminAnalytics(db, { mode = 'yoy_25_26', zone = 'all' } = {}) 
          GROUP BY fellowship_id, year, month`
       )
       .all(),
+    db
+      .prepare(
+        `SELECT DISTINCT fellowship_id, year, month
+         FROM attendance_records`
+      )
+      .all(),
   ]);
 
   const fellowships = fRes.results || [];
+  const monthlyRows = mRes.results || [];
   const byFellowship = new Map();
-  for (const r of mRes.results || []) {
+  const ymFellowshipCounts = new Map();
+
+  for (const r of monthlyRows) {
     if (!byFellowship.has(r.fellowship_id)) byFellowship.set(r.fellowship_id, []);
     byFellowship.get(r.fellowship_id).push(r);
+    const ymKey = `${r.year}-${String(r.month).padStart(2, '0')}`;
+    ymFellowshipCounts.set(ymKey, (ymFellowshipCounts.get(ymKey) || 0) + 1);
   }
+
+  // 統計各團每年所有已報月份（包含休團與特別聚會，不冤枉全休團月）
+  const reportedMonthsByF = new Map();
+  for (const r of anyReportedRes.results || []) {
+    const k = `${r.fellowship_id}-${r.year}`;
+    reportedMonthsByF.set(k, (reportedMonthsByF.get(k) || 0) + 1);
+  }
+
+  // 動態推算最新有效比較年度（跨入 2027 年有資料後自動切換！）
+  const yearCounts = new Map();
+  for (const r of monthlyRows) {
+    if (r.year <= hkToday.year) {
+      yearCounts.set(r.year, (yearCounts.get(r.year) || 0) + 1);
+    }
+  }
+  const activeYearsDesc = Array.from(yearCounts.entries())
+    .filter(([, cnt]) => cnt >= 10)
+    .map(([y]) => y)
+    .sort((a, b) => b - a);
+  const latestYear = activeYearsDesc[0] || hkToday.year;
+  const prevYear = latestYear - 1;
+  const twoYearsAgo = latestYear - 2;
+  const displayYears = [twoYearsAgo, prevYear, latestYear];
+
+  // 動態計算最新有效 3 個月 vs 前 3 個月（只納入至少 12 團報數的完整月份）
+  const fullYms = Array.from(ymFellowshipCounts.entries())
+    .filter(([, cnt]) => cnt >= 12)
+    .map(([k]) => {
+      const [y, m] = k.split('-').map(Number);
+      return [y, m];
+    })
+    .filter(([y, m]) => y * 12 + m <= hkToday.year * 12 + hkToday.month)
+    .sort((a, b) => a[0] - b[0] || a[1] - b[1]);
+
+  const recent3mPairs = fullYms.slice(-3);
+  const prev3mPairs = fullYms.slice(-6, -3);
+  const fmtPairSpan = (pairs) =>
+    pairs.length
+      ? `${pairs[0][0] === pairs[pairs.length - 1][0] ? `${pairs[0][0]} ` : ''}${pairs[0][1]}–${pairs[pairs.length - 1][1]}月`
+      : '—';
+
+  const latestYearFullMonths = fullYms.filter(([y]) => y === latestYear).map(([, m]) => m);
+  const samePeriodMaxMonth = latestYearFullMonths.length ? Math.max(...latestYearFullMonths) : 11;
 
   const calcYearAvg = (rows, y, maxMonth = 12) => {
     const filtered = rows.filter((r) => r.year === y && r.month <= maxMonth);
@@ -573,45 +663,48 @@ async function getAdminAnalytics(db, { mode = 'yoy_25_26', zone = 'all' } = {}) 
   };
 
   const calcPeriodAvg = (rows, yearMonths) => {
+    if (!yearMonths.length) return null;
     const set = new Set(yearMonths.map(([y, m]) => `${y}-${m}`));
     const filtered = rows.filter((r) => set.has(`${r.year}-${r.month}`));
     if (!filtered.length) return null;
     return round1(filtered.reduce((s, r) => s + r.m_avg, 0) / filtered.length);
   };
 
+  const minWatchMonths = Math.max(1, Math.floor(samePeriodMaxMonth * 0.55));
+
   const matrix = fellowships
     .filter((f) => zone === 'all' || f.zone === zone)
     .map((f) => {
       const rows = byFellowship.get(f.id) || [];
-      const avg2024 = calcYearAvg(rows, 2024);
-      const avg2025 = calcYearAvg(rows, 2025);
-      const avg2026 = calcYearAvg(rows, 2026);
-      const avg2025JanNov = calcYearAvg(rows, 2025, 11);
-      const avg2026JanNov = calcYearAvg(rows, 2026, 11);
-      const recent3m = calcPeriodAvg(rows, [[2026, 9], [2026, 10], [2026, 11]]);
-      const prev3m = calcPeriodAvg(rows, [[2026, 6], [2026, 7], [2026, 8]]);
-      const monthsReported2026 = rows.filter((r) => r.year === 2026).length;
+      const avgY0 = calcYearAvg(rows, twoYearsAgo);
+      const avgY1 = calcYearAvg(rows, prevYear);
+      const avgY2 = calcYearAvg(rows, latestYear);
+      const avgPrevSame = calcYearAvg(rows, prevYear, samePeriodMaxMonth);
+      const avgCurrSame = calcYearAvg(rows, latestYear, samePeriodMaxMonth);
+      const recent3m = calcPeriodAvg(rows, recent3mPairs);
+      const prev3m = calcPeriodAvg(rows, prev3mPairs);
+      const monthsReportedLatest = reportedMonthsByF.get(`${f.id}-${latestYear}`) || 0;
 
       let baseVal = null;
       let currVal = null;
       let comparisonLabel = '';
 
       if (mode === 'yoy_25_26') {
-        baseVal = avg2025;
-        currVal = avg2026;
-        comparisonLabel = '2025 全年 vs 2026 迄今';
+        baseVal = avgY1;
+        currVal = avgY2;
+        comparisonLabel = `${prevYear} 全年 vs ${latestYear} 迄今`;
       } else if (mode === 'yoy_24_26') {
-        baseVal = avg2024;
-        currVal = avg2026;
-        comparisonLabel = '2024 全年 vs 2026 迄今';
+        baseVal = avgY0;
+        currVal = avgY2;
+        comparisonLabel = `${twoYearsAgo} 全年 vs ${latestYear} 迄今`;
       } else if (mode === 'recent_3m') {
         baseVal = prev3m;
         currVal = recent3m;
-        comparisonLabel = '2026 6–8月 vs 9–11月';
+        comparisonLabel = `${fmtPairSpan(prev3mPairs)} vs ${fmtPairSpan(recent3mPairs)}`;
       } else {
-        baseVal = avg2025JanNov;
-        currVal = avg2026JanNov;
-        comparisonLabel = '2025 vs 2026（1–11月同期）';
+        baseVal = avgPrevSame;
+        currVal = avgCurrSame;
+        comparisonLabel = `${prevYear} vs ${latestYear}（1–${samePeriodMaxMonth}月同期）`;
       }
 
       const delta = baseVal !== null && currVal !== null ? round1(currVal - baseVal) : null;
@@ -632,12 +725,15 @@ async function getAdminAnalytics(db, { mode = 'yoy_25_26', zone = 'all' } = {}) 
         name: f.name,
         zone: f.zone,
         isActive: Boolean(f.is_active),
-        avg2024,
-        avg2025,
-        avg2026,
+        avg2024: calcYearAvg(rows, 2024),
+        avg2025: calcYearAvg(rows, 2025),
+        avg2026: calcYearAvg(rows, 2026),
+        yearAvgs: { [twoYearsAgo]: avgY0, [prevYear]: avgY1, [latestYear]: avgY2 },
+        avgLatest: avgY2,
         recent3m,
         prev3m,
-        monthsReported2026,
+        monthsReported2026: monthsReportedLatest,
+        monthsReportedLatest,
         baseVal,
         currVal,
         delta,
@@ -653,21 +749,33 @@ async function getAdminAnalytics(db, { mode = 'yoy_25_26', zone = 'all' } = {}) 
   const topDeclining = [...comparable].filter((m) => m.delta < 0).sort((a, b) => a.pctChange - b.pctChange).slice(0, 8);
   const topDecliningByHeadcount = [...comparable].filter((m) => m.delta < 0).sort((a, b) => a.delta - b.delta).slice(0, 8);
   const careWatchlist = matrix.filter(
-    (m) => m.isActive && ((m.pctChange !== null && m.pctChange <= -12) || m.monthsReported2026 <= 6)
+    (m) => m.isActive && ((m.pctChange !== null && m.pctChange <= -12) || m.monthsReportedLatest <= minWatchMonths)
   );
 
   const zoneSummary = ZONES.map((z) => {
     const items = matrix.filter((m) => m.zone === z && m.isActive);
-    const sum24 = round1(items.reduce((s, i) => s + (i.avg2024 || 0), 0));
-    const sum25 = round1(items.reduce((s, i) => s + (i.avg2025 || 0), 0));
-    const sum26 = round1(items.reduce((s, i) => s + (i.avg2026 || 0), 0));
-    const pct2526 = sum25 > 0 ? round1(((sum26 - sum25) / sum25) * 100) : null;
-    return { zone: z, count: items.length, sum24, sum25, sum26, pct2526 };
+    const sumY0 = round1(items.reduce((s, i) => s + (i.yearAvgs[twoYearsAgo] || 0), 0));
+    const sumY1 = round1(items.reduce((s, i) => s + (i.yearAvgs[prevYear] || 0), 0));
+    const sumY2 = round1(items.reduce((s, i) => s + (i.yearAvgs[latestYear] || 0), 0));
+    const pct = sumY1 > 0 ? round1(((sumY2 - sumY1) / sumY1) * 100) : null;
+    return { zone: z, count: items.length, sum24: sumY0, sum25: sumY1, sum26: sumY2, pct2526: pct };
   });
 
   return {
     mode,
     zone,
+    years: displayYears,
+    latestYear,
+    prevYear,
+    twoYearsAgo,
+    samePeriodMaxMonth,
+    minWatchMonths,
+    modeLabels: {
+      yoy_25_26: `${prevYear} vs ${latestYear}`,
+      yoy_24_26: `${twoYearsAgo} vs ${latestYear} (三年)`,
+      recent_3m: '近3月 vs 前3月',
+      same_period: `1–${samePeriodMaxMonth}月同期`,
+    },
     overview: {
       totalActive: matrix.filter((m) => m.isActive).length,
       growingCount: comparable.filter((m) => m.pctChange >= 5).length,
@@ -783,13 +891,7 @@ async function buildYearlyCsv(db, year) {
   }
   header.push('全年平均');
 
-  const escapeCsv = (val) => {
-    const s = val === null || val === undefined ? '' : String(val);
-    if (s.includes(',') || s.includes('"') || s.includes('\n')) return `"${s.replace(/"/g, '""')}"`;
-    return s;
-  };
-
-  const lines = [header.map(escapeCsv).join(',')];
+  const lines = [header.map(escapeCsvCell).join(',')];
   for (const f of fRes.results || []) {
     const row = [f.zone, f.name];
     const monthAvgs = [];
@@ -816,7 +918,7 @@ async function buildYearlyCsv(db, year) {
     row.push(
       monthAvgs.length > 0 ? round1(monthAvgs.reduce((a, b) => a + b, 0) / monthAvgs.length) : ''
     );
-    lines.push(row.map(escapeCsv).join(','));
+    lines.push(row.map(escapeCsvCell).join(','));
   }
 
   return '\uFEFF' + lines.join('\r\n');
@@ -867,9 +969,9 @@ export default {
       const monthMatch = pathname.match(/^\/api\/fellowships\/(\d+)\/month$/);
       if (method === 'GET' && monthMatch) {
         const fellowshipId = Number(monthMatch[1]);
-        const now = new Date();
-        const year = Number(searchParams.get('year')) || now.getFullYear();
-        const month = Number(searchParams.get('month')) || now.getMonth() + 1;
+        const hkNow = getHongKongToday();
+        const year = Number(searchParams.get('year')) || hkNow.year;
+        const month = Number(searchParams.get('month')) || hkNow.month;
         if (!Number.isInteger(fellowshipId) || year < 2020 || year > 2035 || month < 1 || month > 12) {
           return jsonResponse({ error: '參數格式不正確' }, 400);
         }
@@ -899,8 +1001,8 @@ export default {
 
         let parsedCount = null;
         if (status === 'normal') {
-          parsedCount = Number(count);
-          if (!Number.isInteger(parsedCount) || parsedCount < 0 || parsedCount > 2000) {
+          parsedCount = parseStrictCount(count);
+          if (parsedCount === null) {
             return jsonResponse({ error: '請輸入有效的出席人數（0 至 2000 之間的整數）' }, 400);
           }
         }
@@ -911,18 +1013,15 @@ export default {
           .first();
         if (!fellowship) return jsonResponse({ error: '找不到指定團契' }, 404);
 
-        // 檢查月份是否已過次月 5 日鎖定（遊客不可報數，管理員可透過後台解鎖）
+        // 檢查月份是否已過次月 5 日鎖定或尚未開放（未來月份）
         const lockOverrides = await getLockOverrides(env.DB);
         const lockInfo = evaluateMonthLock(y, m, lockOverrides);
         if (lockInfo.isLocked) {
-          return jsonResponse(
-            {
-              error: `${y}年${m}月報數已鎖定（截數日：${lockInfo.lockDeadlineLabel}），遊客未能填報或修改；如需補報請聯絡管理員解鎖。`,
-              locked: true,
-              lockInfo,
-            },
-            423
-          );
+          const msg =
+            lockInfo.reason === 'future'
+              ? `${y}年${m}月尚未到達，目前僅開放當月及已解鎖月份報數。`
+              : `${y}年${m}月報數已鎖定（截數日：${lockInfo.lockDeadlineLabel}），遊客未能填報或修改；如需補報請聯絡管理員解鎖。`;
+          return jsonResponse({ error: msg, locked: true, lockInfo }, 423);
         }
 
         const [prevPeakRow, existing] = await Promise.all([
@@ -1002,13 +1101,11 @@ export default {
       if (method === 'POST' && pathname === '/api/admin/login') {
         const body = await request.json().catch(() => ({}));
         const { passcode } = body;
-        if (!passcode || typeof passcode !== 'string') {
+        if (!passcode || typeof passcode !== 'string' || !passcode.trim()) {
           return jsonResponse({ error: '請輸入管理員密碼' }, 400);
         }
-        const storedHash =
-          (await getSetting(env.DB, 'admin_passcode_hash')) ||
-          (await hashPasscode(env.ADMIN_PASSCODE || 'tpbc2026'));
-        const inputHash = await hashPasscode(passcode);
+        const storedHash = await getCurrentPasscodeHash(env);
+        const inputHash = await hashPasscode(passcode.trim());
         if (!safeEqualStrings(storedHash, inputHash)) {
           return jsonResponse({ error: '管理員密碼不正確，請再試一次。' }, 401);
         }
@@ -1033,7 +1130,13 @@ export default {
           return jsonResponse({ error: '新密碼長度必須至少為 4 個字元' }, 400);
         }
         await setSetting(env.DB, 'admin_passcode_hash', await hashPasscode(newPasscode.trim()));
-        return jsonResponse({ ok: true, message: '管理員密碼已成功更新（已即時同步至雲端）' });
+        // 簽發新憑證供目前裝置續用，所有其他裝置的舊憑證立即失效
+        const token = await signAdminToken(env);
+        return jsonResponse({
+          ok: true,
+          token,
+          message: '管理員密碼已成功更新（已即時同步至雲端，其他裝置需以新密碼重新登入）',
+        });
       }
 
       // 9. GET /api/admin/analytics
@@ -1050,9 +1153,12 @@ export default {
       if (method === 'GET' && pathname === '/api/admin/monthly-board') {
         const denied = await requireAdmin(request, env);
         if (denied) return denied;
-        const now = new Date();
-        const year = Number(searchParams.get('year')) || now.getFullYear();
-        const month = Number(searchParams.get('month')) || now.getMonth() + 1;
+        const hkNow = getHongKongToday();
+        const year = Number(searchParams.get('year')) || hkNow.year;
+        const month = Number(searchParams.get('month')) || hkNow.month;
+        if (!Number.isInteger(year) || year < 2020 || year > 2035 || !Number.isInteger(month) || month < 1 || month > 12) {
+          return jsonResponse({ error: '年份或月份格式不正確' }, 400);
+        }
         const data = await getAdminMonthlyBoard(env.DB, year, month);
         return jsonResponse(data);
       }
@@ -1086,8 +1192,28 @@ export default {
         const m = Number(month);
         const w = Number(week);
 
-        if (!Number.isInteger(fid) || !Number.isInteger(y) || !Number.isInteger(m) || !Number.isInteger(w)) {
-          return jsonResponse({ error: '參數格式錯誤' }, 400);
+        if (
+          !Number.isInteger(fid) ||
+          !Number.isInteger(y) ||
+          y < 2020 ||
+          y > 2035 ||
+          !Number.isInteger(m) ||
+          m < 1 ||
+          m > 12 ||
+          !Number.isInteger(w) ||
+          w < 1 ||
+          w > 5
+        ) {
+          return jsonResponse({ error: '參數格式錯誤（請確認年份 2020–2035、月份 1–12、週次 1–5）' }, 400);
+        }
+
+        if (!['normal', 'suspended', 'special', 'clear'].includes(status)) {
+          return jsonResponse({ error: '無效的聚會狀態' }, 400);
+        }
+
+        const fellowship = await env.DB.prepare('SELECT id FROM fellowships WHERE id = ?').bind(fid).first();
+        if (!fellowship) {
+          return jsonResponse({ error: '找不到指定團契' }, 404);
         }
 
         if (status === 'clear') {
@@ -1096,12 +1222,15 @@ export default {
           )
             .bind(fid, y, m, w)
             .run();
-          return jsonResponse({ ok: true, deleted: true });
+          return jsonResponse({ ok: true, cleared: true });
         }
 
-        const parsedCount = status === 'normal' ? Number(count) : null;
-        if (status === 'normal' && (!Number.isInteger(parsedCount) || parsedCount < 0)) {
-          return jsonResponse({ error: '請輸入有效的人數' }, 400);
+        let parsedCount = null;
+        if (status === 'normal') {
+          parsedCount = parseStrictCount(count);
+          if (parsedCount === null) {
+            return jsonResponse({ error: '請輸入有效的人數（0 至 2000 之間的整數）' }, 400);
+          }
         }
 
         await env.DB.prepare(
@@ -1246,7 +1375,10 @@ export default {
                 rec.note
               )
             );
-            await env.DB.batch(batchStmts);
+            const CHUNK = 50;
+            for (let i = 0; i < batchStmts.length; i += CHUNK) {
+              await env.DB.batch(batchStmts.slice(i, i + CHUNK));
+            }
           }
 
           return jsonResponse({
@@ -1272,7 +1404,7 @@ export default {
       if (method === 'GET' && pathname === '/api/admin/export-csv') {
         const denied = await requireAdmin(request, env);
         if (denied) return denied;
-        const year = Number(searchParams.get('year')) || 2026;
+        const year = Number(searchParams.get('year')) || getHongKongToday().year;
         const csv = await buildYearlyCsv(env.DB, year);
         return new Response(csv, {
           status: 200,

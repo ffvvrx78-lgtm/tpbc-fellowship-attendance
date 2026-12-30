@@ -1,4 +1,4 @@
-import React, { useMemo, useState, useEffect, useRef } from 'react';
+import React, { useMemo, useState, useEffect } from 'react';
 import { createPortal } from 'react-dom';
 import { Search, X, Check, Users } from 'lucide-react';
 
@@ -18,17 +18,21 @@ export default function FellowshipPickerModal({
 }) {
   const [query, setQuery] = useState('');
   const [activeZone, setActiveZone] = useState('全部');
-  const inputRef = useRef(null);
 
   useEffect(() => {
-    if (open) {
-      setQuery('');
-      document.body.style.overflow = 'hidden';
-      return () => {
-        document.body.style.overflow = '';
-      };
-    }
-  }, [open]);
+    if (!open) return;
+    setQuery('');
+    const prevOverflow = document.body.style.overflow;
+    document.body.style.overflow = 'hidden';
+    const onKeyDown = (e) => {
+      if (e.key === 'Escape') onClose?.();
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => {
+      document.body.style.overflow = prevOverflow;
+      window.removeEventListener('keydown', onKeyDown);
+    };
+  }, [open, onClose]);
 
   const zones = useMemo(() => ['全部', '樂齡', '婦女', '成青', '少年'], []);
 
@@ -90,16 +94,15 @@ export default function FellowshipPickerModal({
             </button>
           </div>
 
-          {/* 搜尋框 */}
+          {/* 搜尋框（16px 避免 iOS Safari 點擊自動放大，精簡提示詞在 320px 不截斷） */}
           <div className="relative">
             <Search className="w-4 h-4 text-[#7D8E8B] absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
             <input
-              ref={inputRef}
               type="text"
               value={query}
               onChange={(e) => setQuery(e.target.value)}
-              placeholder="搜尋團契名稱或牧區（如：恩青、以諾、樂齡）"
-              className="w-full h-11 pl-10 pr-9 rounded-2xl bg-[#F5F2EB] text-[15px] text-[#1E2B2A] placeholder:text-[#8E9C99] border border-transparent focus:border-[#1F6E5C] focus:bg-white focus:outline-none transition"
+              placeholder="搜尋團契名稱或牧區"
+              className="w-full h-11 pl-10 pr-9 rounded-2xl bg-[#F5F2EB] text-[16px] sm:text-[15px] text-[#1E2B2A] placeholder:text-[#8E9C99] border border-transparent focus:border-[#1F6E5C] focus:bg-white focus:outline-none transition"
             />
             {query && (
               <button
@@ -149,7 +152,7 @@ export default function FellowshipPickerModal({
         </div>
 
         {/* 團契清單（手機雙欄大按鍵，極易點選） */}
-        <div className="overflow-y-auto px-4 py-4 space-y-5 flex-1 pb-safe">
+        <div className="overflow-y-auto overscroll-contain px-4 py-4 space-y-5 flex-1 pb-safe">
           {grouped.length === 0 ? (
             <div className="text-center py-12 text-[#7D8E8B]">
               <Users className="w-10 h-10 mx-auto mb-2 opacity-40" />
