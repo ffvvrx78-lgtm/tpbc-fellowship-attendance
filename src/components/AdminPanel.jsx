@@ -1,0 +1,952 @@
+import React, { useState, useEffect, useCallback } from 'react';
+import {
+  ShieldCheck,
+  Lock,
+  TrendingUp,
+  TrendingDown,
+  AlertTriangle,
+  Download,
+  Copy,
+  Check,
+  LogOut,
+  ChevronLeft,
+  ChevronRight,
+  Search,
+  KeyRound,
+  X,
+  ClipboardList,
+  BarChart3,
+  Table2,
+  Settings,
+} from 'lucide-react';
+import { api, getStoredAdminToken, setStoredAdminToken } from '../api.js';
+import ResponsiveChart from './ResponsiveChart.jsx';
+
+export default function AdminPanel({ onClose }) {
+  const [authed, setAuthed] = useState(Boolean(getStoredAdminToken()));
+  const [verifying, setVerifying] = useState(Boolean(getStoredAdminToken()));
+  const [passcode, setPasscode] = useState('');
+  const [loginError, setLoginError] = useState('');
+  const [loggingIn, setLoggingIn] = useState(false);
+
+  // 管理員分頁：insights | matrix | board | settings
+  const [tab, setTab] = useState('insights');
+  const [mode, setMode] = useState('yoy_25_26');
+  const [zone, setZone] = useState('all');
+  const [analytics, setAnalytics] = useState(null);
+  const [loadingAnalytics, setLoadingAnalytics] = useState(false);
+
+  // 全體矩陣排序與搜尋
+  const [matrixQuery, setMatrixQuery] = useState('');
+  const [matrixSort, setMatrixSort] = useState('pct_desc'); // pct_desc | pct_asc | avg26_desc | default
+
+  // 本月截數監察板
+  const [boardYear, setBoardYear] = useState(2026);
+  const [boardMonth, setBoardMonth] = useState(12);
+  const [boardData, setBoardData] = useState(null);
+  const [loadingBoard, setLoadingBoard] = useState(false);
+  const [copiedWa, setCopiedWa] = useState(false);
+
+  // 格子快速編輯彈窗
+  const [editingCell, setEditingCell] = useState(null);
+  const [editValue, setEditValue] = useState('');
+  const [editMode, setEditMode] = useState('normal'); // normal | suspended | clear
+
+  // 更改密碼與匯出
+  const [newPasscode, setNewPasscode] = useState('');
+  const [settingsMsg, setSettingsMsg] = useState('');
+
+  useEffect(() => {
+    if (!getStoredAdminToken()) return;
+    api
+      .adminVerify()
+      .then(() => setAuthed(true))
+      .catch(() => {
+        setStoredAdminToken('');
+        setAuthed(false);
+      })
+      .finally(() => setVerifying(false));
+  }, []);
+
+  const loadAnalytics = useCallback(async () => {
+    setLoadingAnalytics(true);
+    try {
+      const data = await api.getAdminAnalytics({ mode, zone });
+      setAnalytics(data);
+    } catch (err) {
+      if (err.status === 401) {
+        setStoredAdminToken('');
+        setAuthed(false);
+      }
+    } finally {
+      setLoadingAnalytics(false);
+    }
+  }, [mode, zone]);
+
+  const loadBoard = useCallback(async () => {
+    setLoadingBoard(true);
+    try {
+      const data = await api.getAdminMonthlyBoard(boardYear, boardMonth);
+      setBoardData(data);
+    } catch (err) {
+      if (err.status === 401) {
+        setStoredAdminToken('');
+        setAuthed(false);
+      }
+    } finally {
+      setLoadingBoard(false);
+    }
+  }, [boardYear, boardMonth]);
+
+  useEffect(() => {
+    if (authed) {
+      loadAnalytics();
+    }
+  }, [authed, loadAnalytics]);
+
+  useEffect(() => {
+    if (authed && tab === 'board') {
+      loadBoard();
+    }
+  }, [authed, tab, loadBoard]);
+
+  const handleLogin = async (e) => {
+    e.preventDefault();
+    setLoginError('');
+    setLoggingIn(true);
+    try {
+      const res = await api.adminLogin(passcode);
+      setStoredAdminToken(res.token);
+      setAuthed(true);
+      setPasscode('');
+    } catch (err) {
+      setLoginError(err.message || '密碼不正確');
+    } finally {
+      setLoggingIn(false);
+    }
+  };
+
+  const handleLogout = () => {
+    setStoredAdminToken('');
+    setAuthed(false);
+    onClose?.();
+  };
+
+  const handleCopyWhatsapp = async () => {
+    if (!boardData?.whatsappReminder) return;
+    try {
+      await navigator.clipboard.writeText(boardData.whatsappReminder);
+      setCopiedWa(true);
+      setTimeout(() => setCopiedWa(false), 2200);
+    } catch {
+      // fallback
+    }
+  };
+
+  const handleSaveCell = async (e) => {
+    e.preventDefault();
+    if (!editingCell) return;
+    try {
+      const payload =
+        editMode === 'clear'
+          ? {
+              fellowshipId: editingCell.fellowshipId,
+              year: boardYear,
+              month: boardMonth,
+              week: editingCell.week,
+              status: 'clear',
+            }
+          : editMode === 'suspended'
+          ? {
+              fellowshipId: editingCell.fellowshipId,
+              year: boardYear,
+              month: boardMonth,
+              week: editingCell.week,
+              status: 'suspended',
+              note: editValue.trim() || '休團',
+            }
+          : {
+              fellowshipId: editingCell.fellowshipId,
+              year: boardYear,
+              month: boardMonth,
+              week: editingCell.week,
+              status: 'normal',
+              count: parseInt(editValue, 10),
+              note: '',
+            };
+      await api.adminUpdateRecord(payload);
+      setEditingCell(null);
+      loadBoard();
+      loadAnalytics();
+    } catch (err) {
+      alert(err.message || '更新失敗');
+    }
+  };
+
+  const handleChangePasscode = async (e) => {
+    e.preventDefault();
+    setSettingsMsg('');
+    try {
+      const res = await api.adminChangePasscode(newPasscode);
+      setSettingsMsg(res.message || '密碼已更新');
+      setNewPasscode('');
+    } catch (err) {
+      setSettingsMsg(err.message || '更新失敗');
+    }
+  };
+
+  // ---------- 未登入：管理員密碼驗證畫面 ----------
+  if (verifying) {
+    return (
+      <div className="py-16 text-center text-sm text-[#6B7C79]">正在驗證管理員身份…</div>
+    );
+  }
+
+  if (!authed) {
+    return (
+      <div className="animate-step-in max-w-[420px] mx-auto mt-4">
+        <div className="bg-white rounded-[28px] p-6 border border-[#E8E3D9] shadow-lg">
+          <div className="flex items-center justify-between mb-4">
+            <div className="w-12 h-12 rounded-2xl bg-[#1E2B2A] text-amber-300 flex items-center justify-center">
+              <Lock className="w-6 h-6" />
+            </div>
+            <button
+              type="button"
+              onClick={onClose}
+              className="w-9 h-9 rounded-full bg-[#F4F1EA] flex items-center justify-center text-[#5A6D6A]"
+              aria-label="返回一般畫面"
+            >
+              <X className="w-5 h-5" />
+            </button>
+          </div>
+          <h2 className="text-xl font-extrabold text-[#1E2B2A]">
+            教牧及管理員專區
+          </h2>
+          <p className="text-xs text-[#6B7C79] mt-1.5 leading-relaxed">
+            此專區包含個別團契增長與縮減深度分析、牧養關顧名單及執事會截數報表。為免引起不必要比較心態，僅供授權同工查閱。
+          </p>
+
+          <form onSubmit={handleLogin} className="mt-5 space-y-3.5">
+            <div>
+              <label className="block text-xs font-bold text-[#4C5F5C] mb-1.5">
+                請輸入管理員密碼
+              </label>
+              <input
+                type="password"
+                value={passcode}
+                onChange={(e) => setPasscode(e.target.value)}
+                placeholder="輸入密碼（測試預設：tpbc2026）"
+                autoFocus
+                className="w-full h-12 px-4 rounded-2xl bg-[#F6F3EC] text-[15px] border border-transparent focus:border-[#1E2B2A] focus:bg-white focus:outline-none transition"
+              />
+            </div>
+
+            {loginError && (
+              <div className="px-3.5 py-2 rounded-xl bg-rose-50 border border-rose-200 text-rose-700 text-xs font-semibold">
+                {loginError}
+              </div>
+            )}
+
+            <button
+              type="submit"
+              disabled={loggingIn || !passcode}
+              className="w-full h-12 rounded-2xl bg-[#1E2B2A] hover:bg-[#141E1D] disabled:opacity-50 text-white text-sm font-bold flex items-center justify-center gap-2 transition active:scale-[0.98]"
+            >
+              <ShieldCheck className="w-4 h-4 text-amber-300" />
+              <span>{loggingIn ? '驗證中…' : '登入管理員後台'}</span>
+            </button>
+          </form>
+        </div>
+      </div>
+    );
+  }
+
+  // ---------- 已登入：管理員牧養分析後台 ----------
+  const growingList = analytics?.topGrowing || [];
+  const decliningList = analytics?.topDeclining || [];
+
+  const growingChartData = {
+    labels: growingList.map((g) => g.name),
+    datasets: [
+      {
+        label: '增長幅度 (%)',
+        data: growingList.map((g) => g.pctChange),
+        backgroundColor: '#1F6E5C',
+        borderRadius: 8,
+        barThickness: 20,
+      },
+    ],
+  };
+
+  const decliningChartData = {
+    labels: decliningList.map((d) => d.name),
+    datasets: [
+      {
+        label: '縮減幅度 (%)',
+        data: decliningList.map((d) => Math.abs(d.pctChange)),
+        backgroundColor: '#D9654C',
+        borderRadius: 8,
+        barThickness: 20,
+      },
+    ],
+  };
+
+  const horizontalBarOpts = (isDecline) => ({
+    indexAxis: 'y',
+    responsive: true,
+    maintainAspectRatio: false,
+    plugins: {
+      legend: { display: false },
+      tooltip: {
+        backgroundColor: '#1E2B2A',
+        padding: 10,
+        cornerRadius: 10,
+        callbacks: {
+          label: (ctx) => {
+            const list = isDecline ? decliningList : growingList;
+            const item = list[ctx.dataIndex];
+            if (!item) return '';
+            const sign = item.delta > 0 ? '+' : '';
+            return ` ${item.baseVal} → ${item.currVal} 人 (${sign}${item.delta}人 / ${sign}${item.pctChange}%) · 同工：${item.pastor}`;
+          },
+        },
+      },
+    },
+    scales: {
+      x: {
+        beginAtZero: true,
+        grid: { color: '#F0ECE4' },
+        ticks: {
+          font: { size: 11 },
+          callback: (v) => (isDecline ? `-${v}%` : `+${v}%`),
+        },
+      },
+      y: { grid: { display: false }, ticks: { font: { size: 12, weight: '600' } } },
+    },
+  });
+
+  const filteredMatrix = (analytics?.matrix || [])
+    .filter((m) => {
+      const q = matrixQuery.trim().toLowerCase();
+      if (!q) return true;
+      return (
+        m.name.toLowerCase().includes(q) ||
+        m.pastor.toLowerCase().includes(q) ||
+        m.zone.toLowerCase().includes(q)
+      );
+    })
+    .sort((a, b) => {
+      if (matrixSort === 'pct_desc') return (b.pctChange ?? -999) - (a.pctChange ?? -999);
+      if (matrixSort === 'pct_asc') return (a.pctChange ?? 999) - (b.pctChange ?? 999);
+      if (matrixSort === 'avg26_desc') return (b.avg2026 ?? -1) - (a.avg2026 ?? -1);
+      return 0;
+    });
+
+  return (
+    <div className="space-y-4 animate-step-in">
+      {/* 管理員頂部橫幅 */}
+      <div className="bg-[#1E2B2A] text-white rounded-[26px] p-4 shadow-md flex items-center justify-between gap-3">
+        <div className="flex items-center gap-3">
+          <div className="w-10 h-10 rounded-xl bg-amber-400/20 text-amber-300 flex items-center justify-center shrink-0">
+            <ShieldCheck className="w-5 h-5" />
+          </div>
+          <div>
+            <div className="text-[15px] font-extrabold flex items-center gap-1.5">
+              <span>管理員牧養分析專區</span>
+              <span className="text-[10px] px-2 py-0.5 rounded-full bg-amber-400/20 text-amber-200 font-bold">
+                僅限內部
+              </span>
+            </div>
+            <p className="text-[11px] text-white/70 mt-0.5">
+              增長趨勢、關顧預警、每月截數監察與報表匯出
+            </p>
+          </div>
+        </div>
+        <button
+          type="button"
+          onClick={handleLogout}
+          className="px-3 py-1.5 rounded-xl bg-white/10 hover:bg-white/20 text-xs font-bold flex items-center gap-1 shrink-0 transition"
+        >
+          <LogOut className="w-3.5 h-3.5" />
+          <span>離開</span>
+        </button>
+      </div>
+
+      {/* 管理員四個子頁籤 */}
+      <div className="flex flex-wrap gap-1.5">
+        {[
+          { id: 'insights', label: '增長 / 縮減分析', icon: BarChart3 },
+          { id: 'matrix', label: '全體團契矩陣', icon: Table2 },
+          { id: 'board', label: '截數監察補錄', icon: ClipboardList },
+          { id: 'settings', label: '匯出與設定', icon: Settings },
+        ].map((t) => {
+          const Icon = t.icon;
+          const active = tab === t.id;
+          return (
+            <button
+              key={t.id}
+              type="button"
+              onClick={() => setTab(t.id)}
+              className={`px-3 py-2 rounded-2xl text-xs font-bold flex items-center gap-1.5 transition ${
+                active
+                  ? 'bg-[#1F6E5C] text-white shadow-xs'
+                  : 'bg-white text-[#5A6D6A] border border-[#E8E3D9]'
+              }`}
+            >
+              <Icon className="w-3.5 h-3.5" />
+              <span>{t.label}</span>
+            </button>
+          );
+        })}
+      </div>
+
+      {/* ================= 子頁 1：增長最多 vs 縮減最多分析 ================= */}
+      {tab === 'insights' && (
+        <div className="space-y-4">
+          {/* 比較維度與牧區篩選 */}
+          <div className="bg-white rounded-2xl p-3.5 border border-[#E8E3D9] space-y-2.5">
+            <div className="flex flex-wrap gap-1.5">
+              {[
+                { id: 'yoy_25_26', label: '2025 vs 2026' },
+                { id: 'yoy_24_26', label: '2024 vs 2026 (三年)' },
+                { id: 'recent_3m', label: '近3月 vs 前3月' },
+                { id: 'same_period', label: '1–11月同期' },
+              ].map((m) => (
+                <button
+                  key={m.id}
+                  type="button"
+                  onClick={() => setMode(m.id)}
+                  className={`px-3 py-1.5 rounded-xl text-xs font-bold transition ${
+                    mode === m.id
+                      ? 'bg-[#1E2B2A] text-white'
+                      : 'bg-[#F4F1EA] text-[#5C6E6B]'
+                  }`}
+                >
+                  {m.label}
+                </button>
+              ))}
+            </div>
+            <div className="flex flex-wrap gap-1.5">
+              {['all', '樂齡', '婦女', '成青', '少年'].map((z) => (
+                <button
+                  key={z}
+                  type="button"
+                  onClick={() => setZone(z)}
+                  className={`px-3 py-1 rounded-full text-[11px] font-bold transition ${
+                    zone === z
+                      ? 'bg-[#E8F4F0] text-[#1F6E5C] border border-[#B5DDD0]'
+                      : 'bg-[#FAF8F4] text-[#738481] border border-[#EAE5DC]'
+                  }`}
+                >
+                  {z === 'all' ? '全部牧區' : `${z}區`}
+                </button>
+              ))}
+            </div>
+          </div>
+
+          {loadingAnalytics || !analytics ? (
+            <div className="h-60 rounded-2xl bg-white border border-[#E8E3D9] animate-pulse" />
+          ) : (
+            <>
+              {/* 總覽 KPI */}
+              <div className="grid grid-cols-3 gap-2.5">
+                <div className="bg-emerald-50/70 border border-emerald-200 rounded-2xl p-3">
+                  <div className="text-[11px] font-bold text-emerald-800">顯著增長 (≥5%)</div>
+                  <div className="text-2xl font-extrabold font-num text-emerald-700 mt-1">
+                    {analytics.overview.growingCount}
+                    <span className="text-xs font-semibold ml-0.5">團</span>
+                  </div>
+                </div>
+                <div className="bg-white border border-[#E8E3D9] rounded-2xl p-3">
+                  <div className="text-[11px] font-bold text-[#5C6E6B]">表現平穩</div>
+                  <div className="text-2xl font-extrabold font-num text-[#1E2B2A] mt-1">
+                    {analytics.overview.stableCount}
+                    <span className="text-xs font-semibold ml-0.5">團</span>
+                  </div>
+                </div>
+                <div className="bg-rose-50/70 border border-rose-200 rounded-2xl p-3">
+                  <div className="text-[11px] font-bold text-rose-800">需關顧 (≤-10%)</div>
+                  <div className="text-2xl font-extrabold font-num text-rose-700 mt-1">
+                    {analytics.overview.needsCareCount}
+                    <span className="text-xs font-semibold ml-0.5">團</span>
+                  </div>
+                </div>
+              </div>
+
+              {/* 增長最多 vs 縮減最多 棒形圖 */}
+              <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+                <div className="min-w-0 overflow-hidden bg-white rounded-[26px] p-5 border border-[#E8E3D9]">
+                  <h3 className="text-[15px] font-extrabold text-[#1E2B2A] flex items-center gap-1.5 mb-1">
+                    <TrendingUp className="w-4 h-4 text-emerald-600" />
+                    <span>增長幅度最多團契</span>
+                  </h3>
+                  <p className="text-xs text-[#738481] mb-3">
+                    可借鏡其牧養模式與新朋友融入經驗
+                  </p>
+                  {growingList.length > 0 ? (
+                    <ResponsiveChart
+                      type="bar"
+                      data={growingChartData}
+                      options={horizontalBarOpts(false)}
+                      height={240}
+                    />
+                  ) : (
+                    <div className="h-[240px] flex items-center justify-center text-xs text-[#8A9A97]">
+                      此條件暫無增長數據
+                    </div>
+                  )}
+                  <div className="mt-3 space-y-1.5">
+                    {growingList.slice(0, 4).map((g) => (
+                      <div
+                        key={g.id}
+                        className="flex items-center justify-between text-xs px-3 py-2 rounded-xl bg-emerald-50/60"
+                      >
+                        <span className="font-bold text-[#1E2B2A]">
+                          {g.name}
+                          <span className="font-normal text-[#6B7C79] ml-1.5">({g.pastor})</span>
+                        </span>
+                        <span className="font-num font-bold text-emerald-700">
+                          {g.baseVal} → {g.currVal}人（+{g.pctChange}%）
+                        </span>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+
+                <div className="min-w-0 overflow-hidden bg-white rounded-[26px] p-5 border border-rose-200/80">
+                  <h3 className="text-[15px] font-extrabold text-[#1E2B2A] flex items-center gap-1.5 mb-1">
+                    <TrendingDown className="w-4 h-4 text-rose-600" />
+                    <span>人數縮減最多／優先牧養關顧</span>
+                  </h3>
+                  <p className="text-xs text-[#738481] mb-3">
+                    僅內部同工查閱，方便主動關心團契近況與需要
+                  </p>
+                  {decliningList.length > 0 ? (
+                    <ResponsiveChart
+                      type="bar"
+                      data={decliningChartData}
+                      options={horizontalBarOpts(true)}
+                      height={240}
+                    />
+                  ) : (
+                    <div className="h-[240px] flex items-center justify-center text-xs text-[#8A9A97]">
+                      此條件暫無縮減團契
+                    </div>
+                  )}
+                  <div className="mt-3 space-y-1.5">
+                    {decliningList.slice(0, 4).map((d) => (
+                      <div
+                        key={d.id}
+                        className="flex items-center justify-between text-xs px-3 py-2 rounded-xl bg-rose-50/70"
+                      >
+                        <span className="font-bold text-[#1E2B2A]">
+                          {d.name}
+                          <span className="font-normal text-[#6B7C79] ml-1.5">({d.pastor})</span>
+                        </span>
+                        <span className="font-num font-bold text-rose-700">
+                          {d.baseVal} → {d.currVal}人（{d.pctChange}%）
+                        </span>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              </div>
+
+              {/* 牧養關顧提醒清單 */}
+              {analytics.careWatchlist?.length > 0 && (
+                <div className="bg-[#FFF9F2] rounded-[24px] p-4 border border-[#F2D5B0]">
+                  <div className="flex items-center gap-2 text-sm font-extrabold text-[#96550D] mb-2.5">
+                    <AlertTriangle className="w-4 h-4" />
+                    <span>建議優先跟進關顧名單（跌幅 ≥12% 或本年報數 ≤6 個月）</span>
+                  </div>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                    {analytics.careWatchlist.map((c) => (
+                      <div
+                        key={c.id}
+                        className="bg-white rounded-xl px-3 py-2.5 border border-[#F2E0C8] flex items-center justify-between text-xs"
+                      >
+                        <div>
+                          <span className="font-bold text-[#1E2B2A]">{c.name}</span>
+                          <span className="text-[#738481] ml-1.5">
+                            {c.zone}區 · {c.pastor}
+                          </span>
+                          <div className="text-[11px] text-[#8B7356] mt-0.5 font-num">
+                            2026已報 {c.monthsReported2026} 個月 · 均 {c.avg2026 ?? '—'} 人
+                          </div>
+                        </div>
+                        {c.pctChange !== null && (
+                          <span className="px-2 py-1 rounded-lg bg-rose-50 text-rose-700 font-bold font-num">
+                            {c.pctChange > 0 ? `+${c.pctChange}%` : `${c.pctChange}%`}
+                          </span>
+                        )}
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              )}
+            </>
+          )}
+        </div>
+      )}
+
+      {/* ================= 子頁 2：全體團契健康度矩陣 ================= */}
+      {tab === 'matrix' && (
+        <div className="bg-white rounded-[26px] p-4 border border-[#E8E3D9] space-y-3">
+          <div className="flex flex-col sm:flex-row gap-2">
+            <div className="relative flex-1">
+              <Search className="w-4 h-4 text-[#83928F] absolute left-3 top-1/2 -translate-y-1/2" />
+              <input
+                type="text"
+                value={matrixQuery}
+                onChange={(e) => setMatrixQuery(e.target.value)}
+                placeholder="搜尋團契、牧區或同工…"
+                className="w-full h-10 pl-9 pr-3 rounded-xl bg-[#F5F2EB] text-xs focus:outline-none focus:bg-white focus:ring-2 focus:ring-[#1F6E5C]/30"
+              />
+            </div>
+            <select
+              value={matrixSort}
+              onChange={(e) => setMatrixSort(e.target.value)}
+              className="h-10 px-3 rounded-xl bg-[#F5F2EB] text-xs font-bold text-[#394B48] focus:outline-none"
+            >
+              <option value="pct_desc">排序：增長率（高→低）</option>
+              <option value="pct_asc">排序：縮減率（優先關顧）</option>
+              <option value="avg26_desc">排序：2026 人數（多→少）</option>
+              <option value="default">排序：教會預設次序</option>
+            </select>
+          </div>
+
+          <div className="overflow-x-auto -mx-4 px-4">
+            <table className="w-full text-xs min-w-[500px]">
+              <thead>
+                <tr className="text-[#738481] border-b border-[#EFECE5] text-left">
+                  <th className="py-2 font-bold">團契 / 同工</th>
+                  <th className="py-2 font-bold text-right">2024均</th>
+                  <th className="py-2 font-bold text-right">2025均</th>
+                  <th className="py-2 font-bold text-right">2026均</th>
+                  <th className="py-2 font-bold text-right">變幅</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-[#F4F1EA]">
+                {filteredMatrix.map((m) => (
+                  <tr key={m.id} className={!m.isActive ? 'opacity-50' : ''}>
+                    <td className="py-2.5">
+                      <div className="font-bold text-[#1E2B2A]">
+                        {m.name}
+                        {!m.isActive && (
+                          <span className="ml-1 text-[10px] px-1.5 py-0.5 rounded bg-stone-200 text-stone-600">
+                            歷史
+                          </span>
+                        )}
+                      </div>
+                      <div className="text-[11px] text-[#7D8E8B]">
+                        {m.zone}區 · {m.pastor}
+                      </div>
+                    </td>
+                    <td className="py-2.5 text-right font-num text-[#5C6E6B]">
+                      {m.avg2024 ?? '—'}
+                    </td>
+                    <td className="py-2.5 text-right font-num text-[#5C6E6B]">
+                      {m.avg2025 ?? '—'}
+                    </td>
+                    <td className="py-2.5 text-right font-num font-bold text-[#1E2B2A]">
+                      {m.avg2026 ?? '—'}
+                    </td>
+                    <td className="py-2.5 text-right font-num font-bold">
+                      {m.pctChange === null ? (
+                        <span className="text-[#9AA8A5]">
+                          {m.healthStatus === 'new' ? '新團' : '—'}
+                        </span>
+                      ) : (
+                        <span
+                          className={`px-2 py-0.5 rounded-lg ${
+                            m.pctChange >= 8
+                              ? 'bg-emerald-50 text-emerald-700'
+                              : m.pctChange <= -12
+                              ? 'bg-rose-50 text-rose-700'
+                              : 'bg-[#F4F1EA] text-[#5C6E6B]'
+                          }`}
+                        >
+                          {m.pctChange > 0 ? `+${m.pctChange}%` : `${m.pctChange}%`}
+                        </span>
+                      )}
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </div>
+      )}
+
+      {/* ================= 子頁 3：每月截數監察與管理員補錄 ================= */}
+      {tab === 'board' && (
+        <div className="space-y-3">
+          <div className="bg-white rounded-2xl p-4 border border-[#E8E3D9] space-y-3">
+            <div className="flex items-center justify-between">
+              <button
+                type="button"
+                onClick={() => {
+                  if (boardMonth === 1) {
+                    setBoardYear((y) => y - 1);
+                    setBoardMonth(12);
+                  } else {
+                    setBoardMonth((m) => m - 1);
+                  }
+                }}
+                className="w-9 h-9 rounded-xl bg-[#F4F1EA] flex items-center justify-center"
+              >
+                <ChevronLeft className="w-4 h-4" />
+              </button>
+              <div className="text-sm font-extrabold font-num text-[#1E2B2A]">
+                {boardYear} 年 {boardMonth} 月 截數監察表
+              </div>
+              <button
+                type="button"
+                onClick={() => {
+                  if (boardMonth === 12) {
+                    setBoardYear((y) => y + 1);
+                    setBoardMonth(1);
+                  } else {
+                    setBoardMonth((m) => m + 1);
+                  }
+                }}
+                className="w-9 h-9 rounded-xl bg-[#F4F1EA] flex items-center justify-center"
+              >
+                <ChevronRight className="w-4 h-4" />
+              </button>
+            </div>
+
+            {boardData && (
+              <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
+                <div className="text-xs text-[#5C6E6B]">
+                  已報 <strong className="font-num text-[#1F6E5C]">{boardData.reportedCount}</strong> / {boardData.totalActive} 團
+                  （完成率 <strong className="font-num">{boardData.completionRate}%</strong>）
+                </div>
+                <button
+                  type="button"
+                  onClick={handleCopyWhatsapp}
+                  className="px-3 py-1.5 rounded-xl bg-[#E8F4F0] hover:bg-[#D4EBE3] text-[#1F6E5C] text-xs font-bold flex items-center gap-1.5 transition"
+                >
+                  {copiedWa ? <Check className="w-3.5 h-3.5" /> : <Copy className="w-3.5 h-3.5" />}
+                  <span>{copiedWa ? '已複製提醒訊息！' : '複製 WhatsApp 催報清單'}</span>
+                </button>
+              </div>
+            )}
+          </div>
+
+          <div className="bg-white rounded-[24px] p-4 border border-[#E8E3D9] overflow-x-auto">
+            <p className="text-[11px] text-[#7D8E8B] mb-2">
+              提示：點擊任何週次格子可直接由管理員補錄或修改數字
+            </p>
+            {loadingBoard || !boardData ? (
+              <div className="h-48 animate-pulse bg-[#F4F1EA] rounded-xl" />
+            ) : (
+              <table className="w-full text-xs min-w-[480px]">
+                <thead>
+                  <tr className="text-[#738481] border-b border-[#EFECE5]">
+                    <th className="py-2 text-left font-bold">團契</th>
+                    <th className="py-2 text-center font-bold">W1</th>
+                    <th className="py-2 text-center font-bold">W2</th>
+                    <th className="py-2 text-center font-bold">W3</th>
+                    <th className="py-2 text-center font-bold">W4</th>
+                    <th className="py-2 text-center font-bold">W5</th>
+                    <th className="py-2 text-right font-bold">月均</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-[#F4F1EA]">
+                  {boardData.rows.map((r) => (
+                    <tr key={r.fellowshipId} className={!r.hasAnyRecord ? 'bg-amber-50/40' : ''}>
+                      <td className="py-2 pr-2">
+                        <div className="font-bold text-[#1E2B2A]">{r.name}</div>
+                        <div className="text-[10px] text-[#83928F]">{r.pastor}</div>
+                      </td>
+                      {r.weeks.map((w) => (
+                        <td key={w.week} className="py-1.5 px-1 text-center">
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setEditingCell({
+                                fellowshipId: r.fellowshipId,
+                                name: r.name,
+                                week: w.week,
+                              });
+                              if (w.status === 'normal' && w.count !== null) {
+                                setEditMode('normal');
+                                setEditValue(String(w.count));
+                              } else if (w.status) {
+                                setEditMode('suspended');
+                                setEditValue(w.note || '休團');
+                              } else {
+                                setEditMode('normal');
+                                setEditValue('');
+                              }
+                            }}
+                            className={`min-w-[42px] h-8 px-1.5 rounded-lg font-num font-bold text-xs transition ${
+                              w.status === 'normal'
+                                ? 'bg-[#E8F4F0] text-[#1F6E5C]'
+                                : w.status
+                                ? 'bg-[#FDF4E7] text-[#9C6117] text-[10px]'
+                                : 'bg-[#F6F3EC] text-[#B3BEB9] hover:bg-[#EBE6DC]'
+                            }`}
+                          >
+                            {w.status === 'normal'
+                              ? w.count
+                              : w.status
+                              ? (w.note || '休').slice(0, 3)
+                              : '+'}
+                          </button>
+                        </td>
+                      ))}
+                      <td className="py-2 text-right font-num font-bold text-[#1E2B2A]">
+                        {r.monthAvg ?? '—'}
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            )}
+          </div>
+        </div>
+      )}
+
+      {/* ================= 子頁 4：執事會報表匯出與管理員密碼設定 ================= */}
+      {tab === 'settings' && (
+        <div className="space-y-4">
+          <div className="bg-white rounded-[24px] p-5 border border-[#E8E3D9] space-y-3">
+            <h3 className="text-sm font-extrabold text-[#1E2B2A] flex items-center gap-1.5">
+              <Download className="w-4 h-4 text-[#1F6E5C]" />
+              <span>匯出年度團契人數報表（Excel 相容 CSV）</span>
+            </h3>
+            <p className="text-xs text-[#6B7C79] leading-relaxed">
+              可直接於 Microsoft Excel 或 Google Sheets 開啟，包含 1–12 月第 1–5 週及每月平均、全年平均，方便呈交執事會報告。
+            </p>
+            <div className="grid grid-cols-3 gap-2 pt-1">
+              {[2024, 2025, 2026].map((y) => (
+                <button
+                  key={y}
+                  type="button"
+                  onClick={() => api.downloadAdminCsv(y)}
+                  className="py-3 rounded-2xl bg-[#E8F4F0] hover:bg-[#D4EBE3] text-[#1F6E5C] font-bold text-xs font-num flex items-center justify-center gap-1.5 transition active:scale-95"
+                >
+                  <Download className="w-3.5 h-3.5" />
+                  <span>{y} 年報表</span>
+                </button>
+              ))}
+            </div>
+          </div>
+
+          <form
+            onSubmit={handleChangePasscode}
+            className="bg-white rounded-[24px] p-5 border border-[#E8E3D9] space-y-3"
+          >
+            <h3 className="text-sm font-extrabold text-[#1E2B2A] flex items-center gap-1.5">
+              <KeyRound className="w-4 h-4 text-[#D98A2B]" />
+              <span>更改管理員密碼</span>
+            </h3>
+            <input
+              type="password"
+              value={newPasscode}
+              onChange={(e) => setNewPasscode(e.target.value)}
+              placeholder="輸入新密碼（至少 4 個字元）"
+              className="w-full h-11 px-4 rounded-2xl bg-[#F6F3EC] text-sm focus:outline-none focus:bg-white focus:ring-2 focus:ring-[#1F6E5C]/30"
+            />
+            {settingsMsg && (
+              <p className="text-xs font-semibold text-[#1F6E5C]">{settingsMsg}</p>
+            )}
+            <button
+              type="submit"
+              disabled={newPasscode.trim().length < 4}
+              className="w-full h-11 rounded-2xl bg-[#1E2B2A] text-white text-xs font-bold disabled:opacity-50"
+            >
+              更新管理員密碼
+            </button>
+          </form>
+        </div>
+      )}
+
+      {/* 管理員快捷編輯儲存格彈窗 */}
+      {editingCell && (
+        <div
+          className="fixed inset-0 z-50 bg-black/45 flex items-center justify-center p-4"
+          onClick={() => setEditingCell(null)}
+        >
+          <form
+            onSubmit={handleSaveCell}
+            onClick={(e) => e.stopPropagation()}
+            className="animate-pop-in w-full max-w-[360px] bg-white rounded-3xl p-5 space-y-4 shadow-xl"
+          >
+            <div className="flex items-center justify-between">
+              <h4 className="font-extrabold text-[#1E2B2A] text-base">
+                {editingCell.name} · {boardYear}年{boardMonth}月 W{editingCell.week}
+              </h4>
+              <button
+                type="button"
+                onClick={() => setEditingCell(null)}
+                className="w-8 h-8 rounded-full bg-[#F4F1EA] flex items-center justify-center"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="grid grid-cols-3 gap-1.5 bg-[#F4F1EA] p-1 rounded-xl">
+              {[
+                { id: 'normal', label: '人數' },
+                { id: 'suspended', label: '休團/備註' },
+                { id: 'clear', label: '清除' },
+              ].map((m) => (
+                <button
+                  key={m.id}
+                  type="button"
+                  onClick={() => setEditMode(m.id)}
+                  className={`py-2 rounded-lg text-xs font-bold ${
+                    editMode === m.id ? 'bg-white text-[#1F6E5C] shadow-2xs' : 'text-[#6A7B78]'
+                  }`}
+                >
+                  {m.label}
+                </button>
+              ))}
+            </div>
+
+            {editMode === 'normal' && (
+              <input
+                type="number"
+                min="0"
+                max="2000"
+                required
+                value={editValue}
+                onChange={(e) => setEditValue(e.target.value)}
+                placeholder="輸入人數"
+                autoFocus
+                className="w-full h-12 px-4 rounded-2xl bg-[#F6F3EC] text-lg font-bold font-num text-center"
+              />
+            )}
+
+            {editMode === 'suspended' && (
+              <input
+                type="text"
+                value={editValue}
+                onChange={(e) => setEditValue(e.target.value)}
+                placeholder="例如：休團、紅雨、假期"
+                autoFocus
+                className="w-full h-11 px-4 rounded-2xl bg-[#F6F3EC] text-sm"
+              />
+            )}
+
+            {editMode === 'clear' && (
+              <p className="text-xs text-rose-600 text-center py-2">
+                將會刪除此週次的報數紀錄，恢復為未填寫狀態。
+              </p>
+            )}
+
+            <button
+              type="submit"
+              className="w-full h-11 rounded-2xl bg-[#1F6E5C] text-white text-sm font-bold"
+            >
+              儲存變更
+            </button>
+          </form>
+        </div>
+      )}
+    </div>
+  );
+}

@@ -1,0 +1,119 @@
+import { localEngine } from './localEngine.js';
+
+const ADMIN_TOKEN_KEY = 'tpbc_admin_token';
+export const IS_STATIC_DEMO = import.meta.env.VITE_STATIC_MODE === 'true';
+
+export function getStoredAdminToken() {
+  return sessionStorage.getItem(ADMIN_TOKEN_KEY) || '';
+}
+
+export function setStoredAdminToken(token) {
+  if (token) sessionStorage.setItem(ADMIN_TOKEN_KEY, token);
+  else sessionStorage.removeItem(ADMIN_TOKEN_KEY);
+}
+
+async function request(url, options = {}) {
+  const res = await fetch(url, {
+    headers: {
+      'Content-Type': 'application/json',
+      ...(options.headers || {}),
+    },
+    ...options,
+  });
+
+  if (!res.ok) {
+    let errMsg = '伺服器發生錯誤，請稍後再試';
+    try {
+      const data = await res.json();
+      if (data.error) errMsg = data.error;
+    } catch {
+      // ignore
+    }
+    const err = new Error(errMsg);
+    err.status = res.status;
+    throw err;
+  }
+
+  return res.json();
+}
+
+function adminHeaders() {
+  const token = getStoredAdminToken();
+  return token ? { Authorization: `Bearer ${token}` } : {};
+}
+
+const serverApi = {
+  getFellowships: (includeInactive = false) =>
+    request(`/api/fellowships${includeInactive ? '?includeInactive=1' : ''}`),
+
+  getFellowshipMonth: (fellowshipId, year, month) =>
+    request(`/api/fellowships/${fellowshipId}/month?year=${year}&month=${month}`),
+
+  submitAttendance: (payload) =>
+    request('/api/attendance', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+
+  getPublicStats: ({ fellowshipId, year } = {}) => {
+    const params = new URLSearchParams();
+    if (fellowshipId) params.set('fellowshipId', String(fellowshipId));
+    if (year) params.set('year', String(year));
+    const q = params.toString();
+    return request(`/api/stats/public${q ? `?${q}` : ''}`);
+  },
+
+  // 管理員專用 API
+  adminLogin: (passcode) =>
+    request('/api/admin/login', {
+      method: 'POST',
+      body: JSON.stringify({ passcode }),
+    }),
+
+  adminVerify: () =>
+    request('/api/admin/verify', {
+      headers: adminHeaders(),
+    }),
+
+  adminChangePasscode: (newPasscode) =>
+    request('/api/admin/change-passcode', {
+      method: 'POST',
+      headers: adminHeaders(),
+      body: JSON.stringify({ newPasscode }),
+    }),
+
+  getAdminAnalytics: ({ mode = 'yoy_25_26', zone = 'all' } = {}) =>
+    request(`/api/admin/analytics?mode=${encodeURIComponent(mode)}&zone=${encodeURIComponent(zone)}`, {
+      headers: adminHeaders(),
+    }),
+
+  getAdminMonthlyBoard: (year, month) =>
+    request(`/api/admin/monthly-board?year=${year}&month=${month}`, {
+      headers: adminHeaders(),
+    }),
+
+  adminUpdateRecord: (payload) =>
+    request('/api/admin/records', {
+      method: 'PUT',
+      headers: adminHeaders(),
+      body: JSON.stringify(payload),
+    }),
+
+  downloadAdminCsv: async (year) => {
+    const res = await fetch(`/api/admin/export-csv?year=${year}`, {
+      headers: adminHeaders(),
+    });
+    if (!res.ok) throw new Error('匯出失敗，請確認管理員權限');
+    const blob = await res.blob();
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `大埔浸信會_團契人數_${year}.csv`;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    URL.revokeObjectURL(url);
+  },
+};
+
+export const api = IS_STATIC_DEMO ? localEngine : serverApi;

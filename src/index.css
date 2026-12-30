@@ -1,0 +1,130 @@
+@import "tailwindcss";
+
+@layer base {
+  :root {
+    --bg-canvas: #FAF8F4;
+    --bg-card: #FFFFFF;
+    --ink-primary: #1E2B2A;
+    --ink-secondary: #5C6E6B;
+    --brand-teal: #1F6E5C;
+    --brand-teal-light: #E8F4F0;
+    --brand-gold: #D98A2B;
+    --brand-gold-light: #FDF4E7;
+    --border-soft: #E8E3D9;
+  }
+
+  html {
+    font-family: 'Noto Sans TC', 'PingFang HK', 'PingFang TC', 'Microsoft JhengHei', sans-serif;
+    -webkit-tap-highlight-color: transparent;
+    scroll-behavior: smooth;
+  }
+
+  body {
+    background-color: var(--bg-canvas);
+    color: var(--ink-primary);
+    min-height: 100dvh;
+    overflow-x: hidden;
+  }
+}
+
+.font-num {
+  font-family: 'Plus Jakarta Sans', 'Noto Sans TC', sans-serif;
+  font-variant-numeric: tabular-nums;
+}
+
+@keyframes fadeSlideUp {
+  0% {
+    opacity: 0;
+    transform: translateY(14px) scale(0.99);
+  }
+  100% {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+@keyframes sheetSlideUp {
+  0% {
+    opacity: 0;
+    transform: translateY(100%);
+  }
+  100% {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+@keyframes popBounce {
+  0% {
+    opacity: 0;
+    transform: scale(0.84);
+  }
+  65% {
+    opacity: 1;
+    transform: scale(1.03);
+  }
+  100% {
+    opacity: 1;
+    transform: scale(1);
+  }
+}
+
+@keyframes checkDraw {
+  0% {
+    stroke-dashoffset: 60;
+  }
+  100% {
+    stroke-dashoffset: 0;
+  }
+}
+
+@keyframes gentlePulseRing {
+  0% {
+    transform: scale(0.95);
+    opacity: 0.65;
+  }
+  70% {
+    transform: scale(1.16);
+    opacity: 0;
+  }
+  100% {
+    transform: scale(1.16);
+    opacity: 0;
+  }
+}
+
+.animate-step-in {
+  animation: fadeSlideUp 0.34s cubic-bezier(0.22, 1, 0.36, 1) forwards;
+}
+
+.animate-sheet-in {
+  animation: sheetSlideUp 0.32s cubic-bezier(0.22, 1, 0.36, 1) forwards;
+}
+
+.animate-pop-in {
+  animation: popBounce 0.42s cubic-bezier(0.22, 1, 0.36, 1) forwards;
+}
+
+.animate-check-draw {
+  stroke-dasharray: 60;
+  stroke-dashoffset: 0;
+  animation: checkDraw 0.38s cubic-bezier(0.32, 0.72, 0, 1) both;
+}
+
+.animate-pulse-ring {
+  animation: gentlePulseRing 1.9s cubic-bezier(0.24, 0, 0.38, 1) infinite;
+}
+
+/* 手機安全區域支援 */
+.pb-safe {
+  padding-bottom: max(0.75rem, env(safe-area-inset-bottom));
+}
+
+/* 隱藏捲軸但保留流暢滑動 */
+.no-scrollbar::-webkit-scrollbar {
+  display: none;
+}
+.no-scrollbar {
+  -ms-overflow-style: none;
+  scrollbar-width: none;
+}

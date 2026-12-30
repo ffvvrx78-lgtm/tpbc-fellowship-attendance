@@ -1,0 +1,310 @@
+import express from 'express';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import {
+  getDb,
+  getSetting,
+  setSetting,
+  hashPasscode,
+  signAdminToken,
+  verifyAdminToken,
+} from './db.mjs';
+import {
+  getFellowshipMonthState,
+  getPublicStats,
+  getAdminAnalytics,
+  getAdminMonthlyBoard,
+  buildYearlyCsv,
+} from './analytics.mjs';
+import { seedDatabase } from '../scripts/seed-db.mjs';
+import { BLESSING_VERSES } from '../data/historical-fellowships.mjs';
+
+const __filename = fileURLToPath(import.meta.url);
+const __dirname = path.dirname(__filename);
+const DIST_DIR = path.resolve(__dirname, '..', 'dist');
+
+// 確保數據庫已初始化；若尚未匯入任何團契資料則自動匯入三年歷史資料
+const db = getDb();
+const existingCount = db.prepare('SELECT COUNT(*) AS cnt FROM fellowships').get().cnt;
+if (existingCount === 0) {
+  const res = seedDatabase();
+  console.log(`🌱 初次啟動自動匯入三年團契數據：${res.fellowshipCount} 團契，${res.totalRecords} 筆紀錄`);
+}
+
+const app = express();
+app.use(express.json({ limit: '1mb' }));
+
+// 管理員驗證中介層
+function requireAdmin(req, res, next) {
+  const auth = req.headers.authorization || '';
+  const token = auth.startsWith('Bearer ') ? auth.slice(7).trim() : '';
+  if (!verifyAdminToken(token)) {
+    return res.status(401).json({ error: '需要管理員權限，請先登入管理員專區。' });
+  }
+  next();
+}
+
+// ---------- 公開 API（安全、正向，不含個別團契縮減／比較排行榜） ----------
+
+app.get('/api/health', (_req, res) => {
+  const counts = db
+    .prepare(
+      'SELECT (SELECT COUNT(*) FROM fellowships) AS fellowships, (SELECT COUNT(*) FROM attendance_records) AS records'
+    )
+    .get();
+  res.json({ ok: true, ...counts });
+});
+
+app.get('/api/fellowships', (req, res) => {
+  const includeInactive = req.query.includeInactive === '1';
+  const rows = db
+    .prepare(`
+      SELECT id, name, zone, zone_order AS zoneOrder, sort_order AS sortOrder, pastor, is_active AS isActive
+      FROM fellowships
+      ${includeInactive ? '' : 'WHERE is_active = 1'}
+      ORDER BY sort_order ASC
+    `)
+    .all();
+
+  const grouped = {};
+  for (const r of rows) {
+    if (!grouped[r.zone]) grouped[r.zone] = [];
+    grouped[r.zone].push({ ...r, isActive: Boolean(r.isActive) });
+  }
+
+  res.json({
+    fellowships: rows.map((r) => ({ ...r, isActive: Boolean(r.isActive) })),
+    grouped,
+  });
+});
+
+app.get('/api/fellowships/:id/month', (req, res) => {
+  const fellowshipId = Number(req.params.id);
+  const year = Number(req.query.year) || new Date().getFullYear();
+  const month = Number(req.query.month) || new Date().getMonth() + 1;
+
+  if (!Number.isInteger(fellowshipId) || year < 2020 || year > 2035 || month < 1 || month > 12) {
+    return res.status(400).json({ error: '參數格式不正確' });
+  }
+
+  const state = getFellowshipMonthState(fellowshipId, year, month);
+  if (!state) return res.status(404).json({ error: '找不到指定團契' });
+  res.json(state);
+});
+
+app.post('/api/attendance', (req, res) => {
+  const { fellowshipId, year, month, week, count, status = 'normal', note = '' } = req.body || {};
+
+  const fid = Number(fellowshipId);
+  const y = Number(year);
+  const m = Number(month);
+  const w = Number(week);
+
+  if (!Number.isInteger(fid) || !Number.isInteger(y) || y < 2020 || y > 2035) {
+    return res.status(400).json({ error: '請選擇正確的團契與年份' });
+  }
+  if (!Number.isInteger(m) || m < 1 || m > 12 || !Number.isInteger(w) || w < 1 || w > 5) {
+    return res.status(400).json({ error: '請選擇正確的月份（1–12月）與週次（第1–5週）' });
+  }
+  if (!['normal', 'suspended', 'special'].includes(status)) {
+    return res.status(400).json({ error: '聚會狀態無效' });
+  }
+
+  let parsedCount = null;
+  if (status === 'normal') {
+    parsedCount = Number(count);
+    if (!Number.isInteger(parsedCount) || parsedCount < 0 || parsedCount > 2000) {
+      return res.status(400).json({ error: '請輸入有效的出席人數（0 至 2000 之間的整數）' });
+    }
+  }
+
+  const cleanNote = String(note || '').trim().slice(0, 80);
+
+  const fellowship = db
+    .prepare('SELECT id, name, zone, pastor FROM fellowships WHERE id = ?')
+    .get(fid);
+  if (!fellowship) {
+    return res.status(404).json({ error: '找不到指定團契' });
+  }
+
+  // 檢查寫入前是否打破本團該年最高出席（用於正向自我激勵）
+  const prevPeakRow = db
+    .prepare(`
+      SELECT MAX(count) AS peak
+      FROM attendance_records
+      WHERE fellowship_id = ? AND year = ? AND status = 'normal' AND count IS NOT NULL
+        AND NOT (month = ? AND week = ?)
+    `)
+    .get(fid, y, m, w);
+  const prevPeak = prevPeakRow && prevPeakRow.peak !== null ? prevPeakRow.peak : null;
+
+  const existing = db
+    .prepare(
+      'SELECT id FROM attendance_records WHERE fellowship_id = ? AND year = ? AND month = ? AND week = ?'
+    )
+    .get(fid, y, m, w);
+
+  db.prepare(`
+    INSERT INTO attendance_records (fellowship_id, year, month, week, count, status, note, source)
+    VALUES (?, ?, ?, ?, ?, ?, ?, 'web')
+    ON CONFLICT(fellowship_id, year, month, week) DO UPDATE SET
+      count = excluded.count,
+      status = excluded.status,
+      note = excluded.note,
+      source = 'web',
+      updated_at = CURRENT_TIMESTAMP
+  `).run(fid, y, m, w, parsedCount, status, cleanNote);
+
+  const updatedState = getFellowshipMonthState(fid, y, m);
+  const verse = BLESSING_VERSES[Math.floor(Math.random() * BLESSING_VERSES.length)];
+  const isPersonalBest =
+    status === 'normal' && parsedCount !== null && prevPeak !== null && parsedCount > prevPeak;
+
+  res.json({
+    ok: true,
+    isUpdate: Boolean(existing),
+    message: '報數成功，願主祝福你',
+    record: {
+      fellowshipId: fid,
+      fellowshipName: fellowship.name,
+      zone: fellowship.zone,
+      year: y,
+      month: m,
+      week: w,
+      count: parsedCount,
+      status,
+      note: cleanNote,
+    },
+    celebration: {
+      verse,
+      isPersonalBest,
+      prevPeak,
+      reportedWeeksThisMonth: updatedState.reportedWeeksCount,
+      consecutiveMonths: updatedState.consecutiveMonths,
+      churchReportedCount: updatedState.churchReportedCount,
+      activeFellowshipTotal: updatedState.activeFellowshipTotal,
+      monthAvg: updatedState.monthAvg,
+    },
+    monthState: updatedState,
+  });
+});
+
+app.get('/api/stats/public', (req, res) => {
+  const fellowshipId = req.query.fellowshipId ? Number(req.query.fellowshipId) : null;
+  const year = req.query.year ? Number(req.query.year) : null;
+  res.json(getPublicStats({ fellowshipId, year }));
+});
+
+// ---------- 管理員專用 API（嚴格密碼驗證，隱藏增長／縮減比較與牧養預警） ----------
+
+app.post('/api/admin/login', (req, res) => {
+  const { passcode } = req.body || {};
+  if (!passcode || typeof passcode !== 'string') {
+    return res.status(400).json({ error: '請輸入管理員密碼' });
+  }
+  const storedHash = getSetting('admin_passcode_hash');
+  if (hashPasscode(passcode.trim()) !== storedHash) {
+    return res.status(401).json({ error: '管理員密碼不正確，請再試一次。' });
+  }
+  const token = signAdminToken();
+  res.json({ ok: true, token });
+});
+
+app.get('/api/admin/verify', requireAdmin, (_req, res) => {
+  res.json({ ok: true });
+});
+
+app.post('/api/admin/change-passcode', requireAdmin, (req, res) => {
+  const { newPasscode } = req.body || {};
+  if (!newPasscode || typeof newPasscode !== 'string' || newPasscode.trim().length < 4) {
+    return res.status(400).json({ error: '新密碼最少需要 4 個字元' });
+  }
+  setSetting('admin_passcode_hash', hashPasscode(newPasscode.trim()));
+  res.json({ ok: true, message: '管理員密碼已更新' });
+});
+
+app.get('/api/admin/analytics', requireAdmin, (req, res) => {
+  const mode = String(req.query.mode || 'yoy_25_26');
+  const zone = String(req.query.zone || 'all');
+  res.json(getAdminAnalytics({ mode, zone }));
+});
+
+app.get('/api/admin/monthly-board', requireAdmin, (req, res) => {
+  const year = Number(req.query.year) || 2026;
+  const month = Number(req.query.month) || 12;
+  res.json(getAdminMonthlyBoard(year, month));
+});
+
+app.put('/api/admin/records', requireAdmin, (req, res) => {
+  const { fellowshipId, year, month, week, count, status = 'normal', note = '' } = req.body || {};
+  const fid = Number(fellowshipId);
+  const y = Number(year);
+  const m = Number(month);
+  const w = Number(week);
+  if (!Number.isInteger(fid) || !Number.isInteger(y) || !Number.isInteger(m) || !Number.isInteger(w)) {
+    return res.status(400).json({ error: '無效的紀錄座標' });
+  }
+
+  if (status === 'clear') {
+    db.prepare(
+      'DELETE FROM attendance_records WHERE fellowship_id = ? AND year = ? AND month = ? AND week = ?'
+    ).run(fid, y, m, w);
+    return res.json({ ok: true, cleared: true });
+  }
+
+  const parsedCount = status === 'normal' ? Number(count) : null;
+  if (status === 'normal' && (!Number.isInteger(parsedCount) || parsedCount < 0)) {
+    return res.status(400).json({ error: '請輸入有效人數' });
+  }
+
+  db.prepare(`
+    INSERT INTO attendance_records (fellowship_id, year, month, week, count, status, note, source)
+    VALUES (?, ?, ?, ?, ?, ?, ?, 'admin')
+    ON CONFLICT(fellowship_id, year, month, week) DO UPDATE SET
+      count = excluded.count,
+      status = excluded.status,
+      note = excluded.note,
+      source = 'admin',
+      updated_at = CURRENT_TIMESTAMP
+  `).run(fid, y, m, w, parsedCount, status, String(note || '').trim().slice(0, 80));
+
+  res.json({ ok: true });
+});
+
+app.get('/api/admin/export-csv', requireAdmin, (req, res) => {
+  const year = Number(req.query.year) || 2026;
+  const csv = buildYearlyCsv(year);
+  res.setHeader('Content-Type', 'text/csv; charset=utf-8');
+  res.setHeader(
+    'Content-Disposition',
+    `attachment; filename="TPBC_Fellowship_${year}.csv"`
+  );
+  res.send(csv);
+});
+
+// 正式建置靜態檔服務（支援手機與電腦直接訪問同一埠口）
+if (fs.existsSync(DIST_DIR)) {
+  app.use(express.static(DIST_DIR));
+  app.get('*', (req, res) => {
+    if (req.path.startsWith('/api/')) {
+      return res.status(404).json({ error: 'API 路徑不存在' });
+    }
+    res.sendFile(path.join(DIST_DIR, 'index.html'));
+  });
+}
+
+const PORT = Number(process.env.PORT) || 3000;
+app.listen(PORT, '0.0.0.0', () => {
+  console.log(`⛪ 大埔浸信會團契出席人數統計系統已啟動：`);
+  console.log(`   電腦瀏覽：http://localhost:${PORT}`);
+  const nets = os.networkInterfaces();
+  for (const list of Object.values(nets)) {
+    for (const net of list || []) {
+      if (net.family === 'IPv4' && !net.internal) {
+        console.log(`   同 Wi-Fi 手機瀏覽：http://${net.address}:${PORT}`);
+      }
+    }
+  }
+});

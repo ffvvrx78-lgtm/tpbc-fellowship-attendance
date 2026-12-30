@@ -1,0 +1,30 @@
+{
+  "name": "tpbc-fellowship-attendance",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "大埔浸信會團契出席人數統計系統（手機優先＋三年歷史數據庫＋心理學互動介面＋管理員牧養分析）",
+  "scripts": {
+    "dev": "vite",
+    "server": "node server/index.mjs",
+    "seed": "node scripts/seed-db.mjs",
+    "build": "vite build",
+    "build:pages": "vite build --mode pages",
+    "start": "node server/index.mjs"
+  },
+  "dependencies": {
+    "canvas-confetti": "^1.9.3",
+    "chart.js": "^4.4.8",
+    "express": "^4.21.2",
+    "lucide-react": "^0.475.0",
+    "react": "^19.0.0",
+    "react-chartjs-2": "^5.3.0",
+    "react-dom": "^19.0.0"
+  },
+  "devDependencies": {
+    "@tailwindcss/vite": "^4.0.9",
+    "@vitejs/plugin-react": "^4.3.4",
+    "tailwindcss": "^4.0.9",
+    "vite": "^6.2.0"
+  }
+}
