@@ -92,6 +92,13 @@ const serverApi = {
       headers: adminHeaders(),
     }),
 
+  adminSetMonthLock: (payload) =>
+    request('/api/admin/month-lock', {
+      method: 'POST',
+      headers: adminHeaders(),
+      body: JSON.stringify(payload),
+    }),
+
   adminUpdateRecord: (payload) =>
     request('/api/admin/records', {
       method: 'PUT',

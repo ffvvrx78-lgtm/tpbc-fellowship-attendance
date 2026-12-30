@@ -1,4 +1,10 @@
 import { BLESSING_VERSES } from '../data/historical-fellowships.mjs';
+import {
+  MONTH_LOCK_SETTINGS_KEY,
+  formatYearMonthKey,
+  parseLockOverrides,
+  evaluateMonthLock,
+} from '../shared/monthLock.mjs';
 
 const ZONES = ['樂齡', '婦女', '成青', '少年'];
 const PASSCODE_SALT = 'tpbc-fellowship-2026-salt';
@@ -64,6 +70,28 @@ async function setSetting(db, key, value) {
     )
     .bind(key, value)
     .run();
+}
+
+async function getLockOverrides(db) {
+  const raw = await getSetting(db, MONTH_LOCK_SETTINGS_KEY);
+  return parseLockOverrides(raw);
+}
+
+async function updateMonthLockOverride(db, year, month, action) {
+  const overrides = await getLockOverrides(db);
+  const key = formatYearMonthKey(year, month);
+  if (action === 'unlock') {
+    overrides[key] = 'unlocked';
+  } else if (action === 'lock') {
+    // 若本身已過次月 5 日自動鎖定線，移除解鎖覆寫即可恢復自動鎖定；否則明確手動鎖定
+    const base = evaluateMonthLock(year, month, {});
+    if (base.autoLocked) delete overrides[key];
+    else overrides[key] = 'locked';
+  } else {
+    delete overrides[key];
+  }
+  await setSetting(db, MONTH_LOCK_SETTINGS_KEY, JSON.stringify(overrides));
+  return evaluateMonthLock(year, month, overrides);
 }
 
 async function getOrInitTokenSecret(env) {
@@ -138,7 +166,8 @@ async function getFellowshipMonthState(db, fellowshipId, year, month) {
     .first();
   if (!fellowship) return null;
 
-  const [weekRes, lastNormal, recentMonthsRes, churchReportedRow, activeTotalRow] = await Promise.all([
+  const [weekRes, lastNormal, recentMonthsRes, churchReportedRow, activeTotalRow, lockOverrides] =
+    await Promise.all([
     db
       .prepare(
         `SELECT week, count, status, note, updated_at
@@ -178,6 +207,7 @@ async function getFellowshipMonthState(db, fellowshipId, year, month) {
       .bind(year, month)
       .first(),
     db.prepare('SELECT COUNT(*) AS cnt FROM fellowships WHERE is_active = 1').first(),
+    getLockOverrides(db),
   ]);
 
   const weekRows = weekRes.results || [];
@@ -231,6 +261,7 @@ async function getFellowshipMonthState(db, fellowshipId, year, month) {
     consecutiveMonths,
     churchReportedCount: churchReportedRow ? churchReportedRow.cnt : 0,
     activeFellowshipTotal: activeTotalRow ? activeTotalRow.cnt : 31,
+    lockInfo: evaluateMonthLock(year, month, lockOverrides),
   };
 }
 
@@ -343,7 +374,7 @@ async function getPublicStats(db, { fellowshipId = null, year = null } = {}) {
       .first();
 
     if (f) {
-      const [recentWeeklyRes, monthlyByYearRes, fTotals, targetYearTotals, recentLogsRes] =
+      const [recentWeeklyRes, monthlyByYearRes, fTotals, targetYearTotals, recentLogsRes, lockOverrides] =
         await Promise.all([
           db
             .prepare(
@@ -391,6 +422,7 @@ async function getPublicStats(db, { fellowshipId = null, year = null } = {}) {
             )
             .bind(f.id)
             .all(),
+          getLockOverrides(db),
         ]);
 
       const recentWeekly = [...(recentWeeklyRes.results || [])].reverse().map((r) => ({
@@ -475,7 +507,10 @@ async function getPublicStats(db, { fellowshipId = null, year = null } = {}) {
         recentWeekly,
         threeYearOverlay,
         badges,
-        recentLogs: recentLogsRes.results || [],
+        recentLogs: (recentLogsRes.results || []).map((log) => ({
+          ...log,
+          isLocked: evaluateMonthLock(log.year, log.month, lockOverrides).isLocked,
+        })),
       };
     }
   }
@@ -644,7 +679,7 @@ async function getAdminAnalytics(db, { mode = 'yoy_25_26', zone = 'all' } = {}) 
 }
 
 async function getAdminMonthlyBoard(db, year, month) {
-  const [fRes, recRes] = await Promise.all([
+  const [fRes, recRes, lockOverrides] = await Promise.all([
     db
       .prepare(
         `SELECT id, name, zone, sort_order
@@ -661,6 +696,7 @@ async function getAdminMonthlyBoard(db, year, month) {
       )
       .bind(year, month)
       .all(),
+    getLockOverrides(db),
   ]);
 
   const recMap = new Map();
@@ -715,6 +751,7 @@ async function getAdminMonthlyBoard(db, year, month) {
     completionRate: rows.length ? Math.round((reportedCount / rows.length) * 100) : 0,
     rows,
     whatsappReminder,
+    lockInfo: evaluateMonthLock(year, month, lockOverrides),
   };
 }
 
@@ -867,6 +904,20 @@ export default {
           .first();
         if (!fellowship) return jsonResponse({ error: '找不到指定團契' }, 404);
 
+        // 檢查月份是否已過次月 5 日鎖定（遊客不可報數，管理員可透過後台解鎖）
+        const lockOverrides = await getLockOverrides(env.DB);
+        const lockInfo = evaluateMonthLock(y, m, lockOverrides);
+        if (lockInfo.isLocked) {
+          return jsonResponse(
+            {
+              error: `${y}年${m}月報數已鎖定（截數日：${lockInfo.lockDeadlineLabel}），遊客未能填報或修改；如需補報請聯絡管理員解鎖。`,
+              locked: true,
+              lockInfo,
+            },
+            423
+          );
+        }
+
         const [prevPeakRow, existing] = await Promise.all([
           env.DB.prepare(
             `SELECT MAX(count) AS peak
@@ -999,7 +1050,25 @@ export default {
         return jsonResponse(data);
       }
 
-      // 11. PUT /api/admin/records
+      // 11. POST /api/admin/month-lock（管理員解鎖／重新鎖定指定報數月份）
+      if (method === 'POST' && pathname === '/api/admin/month-lock') {
+        const denied = await requireAdmin(request, env);
+        if (denied) return denied;
+        const body = await request.json().catch(() => ({}));
+        const y = Number(body.year);
+        const m = Number(body.month);
+        const action = String(body.action || '');
+        if (!Number.isInteger(y) || y < 2020 || y > 2035 || !Number.isInteger(m) || m < 1 || m > 12) {
+          return jsonResponse({ error: '年份或月份格式不正確' }, 400);
+        }
+        if (!['unlock', 'lock', 'auto'].includes(action)) {
+          return jsonResponse({ error: '無效的鎖定操作' }, 400);
+        }
+        const lockInfo = await updateMonthLockOverride(env.DB, y, m, action);
+        return jsonResponse({ ok: true, lockInfo });
+      }
+
+      // 12. PUT /api/admin/records
       if (method === 'PUT' && pathname === '/api/admin/records') {
         const denied = await requireAdmin(request, env);
         if (denied) return denied;

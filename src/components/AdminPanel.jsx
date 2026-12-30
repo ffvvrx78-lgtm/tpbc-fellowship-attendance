@@ -3,6 +3,7 @@ import { createPortal } from 'react-dom';
 import {
   ShieldCheck,
   Lock,
+  Unlock,
   TrendingUp,
   TrendingDown,
   AlertTriangle,
@@ -46,6 +47,7 @@ export default function AdminPanel({ onClose }) {
   const [boardMonth, setBoardMonth] = useState(12);
   const [boardData, setBoardData] = useState(null);
   const [loadingBoard, setLoadingBoard] = useState(false);
+  const [togglingLock, setTogglingLock] = useState(false);
   const [copiedWa, setCopiedWa] = useState(false);
 
   // 格子快速編輯彈窗
@@ -141,6 +143,22 @@ export default function AdminPanel({ onClose }) {
       setTimeout(() => setCopiedWa(false), 2200);
     } catch {
       // fallback
+    }
+  };
+
+  const handleToggleMonthLock = async (action) => {
+    setTogglingLock(true);
+    try {
+      const res = await api.adminSetMonthLock({
+        year: boardYear,
+        month: boardMonth,
+        action,
+      });
+      setBoardData((prev) => (prev ? { ...prev, lockInfo: res.lockInfo } : prev));
+    } catch (err) {
+      alert(err.message || '變更鎖定狀態失敗');
+    } finally {
+      setTogglingLock(false);
     }
   };
 
@@ -718,19 +736,92 @@ export default function AdminPanel({ onClose }) {
             </div>
 
             {boardData && (
-              <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
-                <div className="text-xs text-[#5C6E6B]">
-                  已報 <strong className="font-num text-[#1F6E5C]">{boardData.reportedCount}</strong> / {boardData.totalActive} 團
-                  （完成率 <strong className="font-num">{boardData.completionRate}%</strong>）
+              <div className="space-y-2.5 pt-1">
+                {/* 報數月份鎖定與管理員解鎖開關 */}
+                {boardData.lockInfo && (
+                  <div
+                    className={`rounded-2xl p-3 border flex flex-wrap items-center justify-between gap-2.5 ${
+                      boardData.lockInfo.isLocked
+                        ? 'bg-[#F5F4F0] border-[#DCD8CE]'
+                        : boardData.lockInfo.reason === 'admin_unlocked'
+                        ? 'bg-[#EEF7F4] border-[#B6DDD0]'
+                        : 'bg-[#FAF8F4] border-[#EAE5DC]'
+                    }`}
+                  >
+                    <div className="flex items-center gap-2 min-w-0">
+                      <span
+                        className={`w-8 h-8 rounded-xl flex items-center justify-center shrink-0 ${
+                          boardData.lockInfo.isLocked
+                            ? 'bg-[#1E2B2A] text-amber-300'
+                            : 'bg-[#1F6E5C] text-white'
+                        }`}
+                      >
+                        {boardData.lockInfo.isLocked ? (
+                          <Lock className="w-4 h-4" />
+                        ) : (
+                          <Unlock className="w-4 h-4" />
+                        )}
+                      </span>
+                      <div className="min-w-0">
+                        <div className="text-xs font-extrabold text-[#1E2B2A]">
+                          {boardData.lockInfo.isLocked
+                            ? boardData.lockInfo.reason === 'admin_locked'
+                              ? '遊客已鎖定（管理員手動鎖定）'
+                              : `遊客已鎖定（次月 ${boardData.lockInfo.lockDeadlineShort} 自動截數）`
+                            : boardData.lockInfo.reason === 'admin_unlocked'
+                            ? '管理員已臨時解鎖（開放遊客補報）'
+                            : `開放遊客報數中（將於 ${boardData.lockInfo.lockDeadlineShort} 自動鎖定）`}
+                        </div>
+                        <div className="text-[11px] text-[#6B7C79]">
+                          管理員隨時可點下方格子補錄或修改，不受鎖定影響
+                        </div>
+                      </div>
+                    </div>
+
+                    {boardData.lockInfo.isLocked ? (
+                      <button
+                        type="button"
+                        disabled={togglingLock}
+                        onClick={() => handleToggleMonthLock('unlock')}
+                        className="px-3.5 py-2 rounded-xl bg-[#1F6E5C] hover:bg-[#17594A] disabled:opacity-50 text-white text-xs font-bold flex items-center gap-1.5 shrink-0 transition active:scale-95"
+                      >
+                        <Unlock className="w-3.5 h-3.5" />
+                        <span>{togglingLock ? '處理中…' : '解鎖本月'}</span>
+                      </button>
+                    ) : (
+                      <button
+                        type="button"
+                        disabled={togglingLock}
+                        onClick={() => handleToggleMonthLock('lock')}
+                        className="px-3.5 py-2 rounded-xl bg-[#1E2B2A] hover:bg-[#121B1A] disabled:opacity-50 text-white text-xs font-bold flex items-center gap-1.5 shrink-0 transition active:scale-95"
+                      >
+                        <Lock className="w-3.5 h-3.5 text-amber-300" />
+                        <span>
+                          {togglingLock
+                            ? '處理中…'
+                            : boardData.lockInfo.autoLocked
+                            ? '恢復鎖定'
+                            : '手動鎖定'}
+                        </span>
+                      </button>
+                    )}
+                  </div>
+                )}
+
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="text-xs text-[#5C6E6B]">
+                    已報 <strong className="font-num text-[#1F6E5C]">{boardData.reportedCount}</strong> / {boardData.totalActive} 團
+                    （完成率 <strong className="font-num">{boardData.completionRate}%</strong>）
+                  </div>
+                  <button
+                    type="button"
+                    onClick={handleCopyWhatsapp}
+                    className="px-3 py-1.5 rounded-xl bg-[#E8F4F0] hover:bg-[#D4EBE3] text-[#1F6E5C] text-xs font-bold flex items-center gap-1.5 transition"
+                  >
+                    {copiedWa ? <Check className="w-3.5 h-3.5" /> : <Copy className="w-3.5 h-3.5" />}
+                    <span>{copiedWa ? '已複製提醒訊息！' : '複製 WhatsApp 催報清單'}</span>
+                  </button>
                 </div>
-                <button
-                  type="button"
-                  onClick={handleCopyWhatsapp}
-                  className="px-3 py-1.5 rounded-xl bg-[#E8F4F0] hover:bg-[#D4EBE3] text-[#1F6E5C] text-xs font-bold flex items-center gap-1.5 transition"
-                >
-                  {copiedWa ? <Check className="w-3.5 h-3.5" /> : <Copy className="w-3.5 h-3.5" />}
-                  <span>{copiedWa ? '已複製提醒訊息！' : '複製 WhatsApp 催報清單'}</span>
-                </button>
               </div>
             )}
           </div>

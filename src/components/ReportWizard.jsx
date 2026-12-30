@@ -18,6 +18,9 @@ import {
   CalendarDays,
   ArrowRight,
   HeartHandshake,
+  Lock,
+  Unlock,
+  Clock,
 } from 'lucide-react';
 import { api } from '../api.js';
 import FellowshipPickerModal from './FellowshipPickerModal.jsx';
@@ -134,6 +137,7 @@ export default function ReportWizard({
   };
 
   const handleChooseWeek = (wObj) => {
+    if (monthState?.lockInfo?.isLocked) return;
     if (navigator.vibrate) navigator.vibrate(12);
     setSelectedWeek(wObj.week);
     setErrorMsg('');
@@ -247,6 +251,8 @@ export default function ReportWizard({
 
   const reportedWeeksCount = monthState?.reportedWeeksCount || 0;
   const progressPct = Math.min(100, Math.round((reportedWeeksCount / 4) * 100));
+  const lockInfo = monthState?.lockInfo || null;
+  const isMonthLocked = Boolean(lockInfo?.isLocked);
 
   return (
     <div className="space-y-4">
@@ -378,6 +384,17 @@ export default function ReportWizard({
                   <ArrowRight className="w-4 h-4 text-[#B77019] shrink-0" />
                 </button>
               )}
+
+              {/* 當眼截數鎖定提示（次月 5 日自動鎖定） */}
+              <div className="mt-4 p-3.5 rounded-2xl bg-[#FFF8EC] border border-[#F3D8A8] flex items-start gap-2.5">
+                <div className="w-7 h-7 rounded-xl bg-[#D98A2B]/15 text-[#B46910] flex items-center justify-center shrink-0 mt-0.5">
+                  <Clock className="w-4 h-4" />
+                </div>
+                <div className="text-xs leading-relaxed text-[#6E4713]">
+                  <span className="font-extrabold text-[#8A500B]">截數鎖定提示：</span>
+                  每月報數將於<strong className="font-extrabold text-[#8A500B]">次月 5 日自動鎖定</strong>（例如 11 月人數於 12 月 5 日起鎖定），過期後需聯絡管理員解鎖方可補報。
+                </div>
+              </div>
             </div>
           </div>
 
@@ -476,21 +493,63 @@ export default function ReportWizard({
               </button>
             </div>
 
+            {/* 報數月份鎖定／解鎖狀態提示（次月 5 日起自動鎖定，管理員可解鎖） */}
+            {!loadingMonth && isMonthLocked && (
+              <div className="mb-4 p-3.5 rounded-2xl bg-[#F4F3F0] border border-[#DBD7CE] flex items-start gap-2.5">
+                <div className="w-8 h-8 rounded-xl bg-[#2C3A38] text-amber-300 flex items-center justify-center shrink-0 mt-0.5">
+                  <Lock className="w-4 h-4" />
+                </div>
+                <div className="min-w-0">
+                  <div className="text-[13px] font-extrabold text-[#1E2B2A]">
+                    {year} 年 {month} 月報數已鎖定
+                  </div>
+                  <p className="text-[11px] text-[#5E6E6B] mt-0.5 leading-relaxed">
+                    {lockInfo?.reason === 'admin_locked'
+                      ? '此月份已由管理員手動鎖定，目前僅供查閱，遊客未能報數或修改；如需補報請聯絡管理員解鎖。'
+                      : `已過次月 5 日（${lockInfo?.lockDeadlineLabel}）截數期限，目前僅供查閱，遊客未能報數或修改；如需補報請聯絡管理員解鎖。`}
+                  </p>
+                </div>
+              </div>
+            )}
+
+            {!loadingMonth && !isMonthLocked && lockInfo?.reason === 'admin_unlocked' && (
+              <div className="mb-4 px-3.5 py-2.5 rounded-2xl bg-[#E8F4F0] border border-[#B5DDD0] flex items-center gap-2 text-xs font-bold text-[#1F6E5C]">
+                <Unlock className="w-4 h-4 shrink-0" />
+                <span>管理員已臨時解鎖 {year}年{month}月，現開放補報</span>
+              </div>
+            )}
+
+            {!loadingMonth && !isMonthLocked && lockInfo?.reason === 'open' && (
+              <div className="mb-4 p-3 rounded-2xl bg-[#FFF8EC] border border-[#F3D8A8] flex items-start gap-2.5">
+                <Clock className="w-4 h-4 text-[#C67714] shrink-0 mt-0.5" />
+                <div className="text-xs leading-relaxed text-[#6E4713]">
+                  <strong className="font-extrabold text-[#8A500B]">
+                    {year}年{month}月截數日：{lockInfo.lockDeadlineLabel}
+                  </strong>
+                  （次月 5 日起將自動鎖定，遊客不能報數，需由管理員解鎖）
+                </div>
+              </div>
+            )}
+
             {/* 目標梯度心理進度條 (Goal-Gradient Effect) */}
             <div className="mb-4 px-1">
-              <div className="flex items-center justify-between text-xs mb-1.5">
+              <div className="flex items-center justify-between text-xs mb-1.5 gap-2">
                 <span className="font-semibold text-[#5A6D6A]">
                   本月報數進度（已記錄 <span className="font-num font-bold text-[#1F6E5C]">{reportedWeeksCount}</span> 週）
                 </span>
                 {monthState?.monthAvg !== null && monthState?.monthAvg !== undefined && (
-                  <span className="text-[#1F6E5C] font-bold font-num">
+                  <span className="text-[#1F6E5C] font-bold font-num shrink-0">
                     本月均 {monthState.monthAvg} 人
                   </span>
                 )}
               </div>
               <div className="h-2 rounded-full bg-[#EFECE5] overflow-hidden">
                 <div
-                  className="h-full rounded-full bg-gradient-to-r from-[#1F6E5C] to-[#34A085] transition-all duration-500"
+                  className={`h-full rounded-full transition-all duration-500 ${
+                    isMonthLocked
+                      ? 'bg-[#8F9E9B]'
+                      : 'bg-gradient-to-r from-[#1F6E5C] to-[#34A085]'
+                  }`}
                   style={{ width: `${Math.max(reportedWeeksCount > 0 ? 18 : 6, progressPct)}%` }}
                 />
               </div>
@@ -516,19 +575,24 @@ export default function ReportWizard({
                       <button
                         key={wObj.week}
                         type="button"
+                        disabled={isMonthLocked}
                         onClick={() => handleChooseWeek(wObj)}
-                        className={`w-full min-h-[64px] px-4 py-3 rounded-2xl border-2 flex items-center justify-between gap-3 transition-all active:scale-[0.98] ${
-                          isNormal
-                            ? 'bg-[#EEF7F4] border-[#B6DDD0] hover:border-[#1F6E5C]'
+                        className={`w-full min-h-[64px] px-4 py-3 rounded-2xl border-2 flex items-center justify-between gap-3 transition-all ${
+                          isMonthLocked
+                            ? 'bg-[#F8F7F4] border-[#E8E4DC] cursor-not-allowed opacity-85'
+                            : isNormal
+                            ? 'bg-[#EEF7F4] border-[#B6DDD0] hover:border-[#1F6E5C] active:scale-[0.98]'
                             : isSpecial
-                            ? 'bg-[#FEF8EE] border-[#F0D6AA] hover:border-[#D98A2B]'
-                            : 'bg-white border-[#EAE5DC] hover:border-[#1F6E5C] hover:bg-[#FAFDFC]'
+                            ? 'bg-[#FEF8EE] border-[#F0D6AA] hover:border-[#D98A2B] active:scale-[0.98]'
+                            : 'bg-white border-[#EAE5DC] hover:border-[#1F6E5C] hover:bg-[#FAFDFC] active:scale-[0.98]'
                         }`}
                       >
                         <div className="flex items-center gap-3">
                           <div
                             className={`w-10 h-10 rounded-xl font-bold text-sm font-num flex items-center justify-center shrink-0 ${
-                              isNormal
+                              isMonthLocked
+                                ? 'bg-[#E5E2DA] text-[#6B7A77]'
+                                : isNormal
                                 ? 'bg-[#1F6E5C] text-white'
                                 : isSpecial
                                 ? 'bg-[#D98A2B] text-white'
@@ -542,7 +606,13 @@ export default function ReportWizard({
                               第 {wObj.week} 週
                             </div>
                             <div className="text-xs text-[#6B7C79]">
-                              {isNormal
+                              {isMonthLocked
+                                ? isNormal
+                                  ? `已報數${wObj.note ? ` · ${wObj.note}` : ''} · 已鎖定`
+                                  : isSpecial
+                                  ? `${wObj.note || '休團'} · 已鎖定`
+                                  : '已過截數期 · 已鎖定'
+                                : isNormal
                                 ? `已報數${wObj.note ? ` · ${wObj.note}` : ' · 點擊可更新'}`
                                 : isSpecial
                                 ? `${wObj.note || '休團'} · 點擊可更改`
@@ -552,7 +622,24 @@ export default function ReportWizard({
                         </div>
 
                         <div className="flex items-center gap-2 shrink-0">
-                          {isNormal ? (
+                          {isMonthLocked ? (
+                            isNormal ? (
+                              <span className="inline-flex items-center gap-1 px-3 py-1.5 rounded-xl bg-white text-[#52625F] font-extrabold font-num text-[14px] border border-[#DDD9D0]">
+                                <Lock className="w-3.5 h-3.5 text-[#7E8E8B]" />
+                                {wObj.count} 人
+                              </span>
+                            ) : isSpecial ? (
+                              <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-xl bg-white text-[#7A6B55] font-bold text-xs border border-[#E5DEC9]">
+                                <Lock className="w-3 h-3" />
+                                {wObj.note || '休團'}
+                              </span>
+                            ) : (
+                              <span className="inline-flex items-center gap-1 px-3 py-1.5 rounded-xl bg-[#ECEAE4] text-[#7D8C89] text-xs font-bold">
+                                <Lock className="w-3.5 h-3.5" />
+                                已鎖定
+                              </span>
+                            )
+                          ) : isNormal ? (
                             <span className="inline-flex items-center gap-1 px-3 py-1.5 rounded-xl bg-white text-[#1F6E5C] font-extrabold font-num text-[15px] shadow-2xs border border-[#CBE8DE]">
                               <CheckCircle2 className="w-4 h-4" />
                               {wObj.count} 人
@@ -604,6 +691,19 @@ export default function ReportWizard({
             <h2 className="text-[21px] font-extrabold text-[#1E2B2A] text-center">
               本週出席人數是多少？
             </h2>
+
+            {!isMonthLocked && lockInfo && (
+              <div className="mt-2.5 flex justify-center">
+                <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-[#FFF8EC] border border-[#F3D8A8] text-[11px] font-bold text-[#8A500B]">
+                  <Clock className="w-3.5 h-3.5 text-[#C67714] shrink-0" />
+                  <span>
+                    {lockInfo.reason === 'admin_unlocked'
+                      ? `管理員已臨時解鎖 ${year}年${month}月補報`
+                      : `截數提示：${year}年${month}月將於 ${lockInfo.lockDeadlineShort} 起自動鎖定`}
+                  </span>
+                </span>
+              </div>
+            )}
 
             {/* 聚會狀態切換（正常聚會 vs 休團／特別情況） */}
             <div className="grid grid-cols-2 gap-1.5 p-1 bg-[#F4F1EA] rounded-2xl mt-4">
@@ -773,6 +873,13 @@ export default function ReportWizard({
               </div>
             )}
 
+            {isMonthLocked && (
+              <div className="mt-4 px-3.5 py-2.5 rounded-xl bg-[#F4F3F0] border border-[#DBD7CE] text-[#4C5C59] text-xs font-semibold text-center flex items-center justify-center gap-1.5">
+                <Lock className="w-3.5 h-3.5 shrink-0" />
+                <span>{year}年{month}月報數已鎖定，遊客未能提交；如需補報請聯絡管理員解鎖。</span>
+              </div>
+            )}
+
             {errorMsg && (
               <div className="mt-4 px-3.5 py-2.5 rounded-xl bg-rose-50 border border-rose-200 text-rose-700 text-xs font-semibold text-center">
                 {errorMsg}
@@ -782,10 +889,15 @@ export default function ReportWizard({
             {/* 提交主按鈕 */}
             <button
               type="submit"
-              disabled={submitting}
-              className="mt-6 w-full h-14 rounded-2xl bg-[#1F6E5C] hover:bg-[#185B4C] disabled:opacity-60 text-white text-[17px] font-extrabold tracking-wide shadow-[0_10px_24px_-8px_rgba(31,110,92,0.55)] flex items-center justify-center gap-2 transition-all active:scale-[0.98]"
+              disabled={submitting || isMonthLocked}
+              className="mt-6 w-full h-14 rounded-2xl bg-[#1F6E5C] hover:bg-[#185B4C] disabled:opacity-50 disabled:cursor-not-allowed text-white text-[17px] font-extrabold tracking-wide shadow-[0_10px_24px_-8px_rgba(31,110,92,0.55)] flex items-center justify-center gap-2 transition-all active:scale-[0.98]"
             >
-              {submitting ? (
+              {isMonthLocked ? (
+                <>
+                  <Lock className="w-5 h-5" />
+                  <span>此月份已鎖定</span>
+                </>
+              ) : submitting ? (
                 <span>正在呈交記錄…</span>
               ) : (
                 <>

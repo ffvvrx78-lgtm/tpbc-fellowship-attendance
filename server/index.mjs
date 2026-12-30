@@ -17,6 +17,8 @@ import {
   getAdminAnalytics,
   getAdminMonthlyBoard,
   buildYearlyCsv,
+  getMonthLockInfo,
+  setMonthLockOverride,
 } from './analytics.mjs';
 import { seedDatabase } from '../scripts/seed-db.mjs';
 import { BLESSING_VERSES } from '../data/historical-fellowships.mjs';
@@ -129,6 +131,15 @@ app.post('/api/attendance', (req, res) => {
     return res.status(404).json({ error: '找不到指定團契' });
   }
 
+  const lockInfo = getMonthLockInfo(y, m);
+  if (lockInfo.isLocked) {
+    return res.status(423).json({
+      error: `${y}年${m}月報數已鎖定（截數日：${lockInfo.lockDeadlineLabel}），遊客未能填報或修改；如需補報請聯絡管理員解鎖。`,
+      locked: true,
+      lockInfo,
+    });
+  }
+
   // 檢查寫入前是否打破本團該年最高出席（用於正向自我激勵）
   const prevPeakRow = db
     .prepare(`
@@ -235,6 +246,20 @@ app.get('/api/admin/monthly-board', requireAdmin, (req, res) => {
   const year = Number(req.query.year) || 2026;
   const month = Number(req.query.month) || 12;
   res.json(getAdminMonthlyBoard(year, month));
+});
+
+app.post('/api/admin/month-lock', requireAdmin, (req, res) => {
+  const { year, month, action } = req.body || {};
+  const y = Number(year);
+  const m = Number(month);
+  if (!Number.isInteger(y) || y < 2020 || y > 2035 || !Number.isInteger(m) || m < 1 || m > 12) {
+    return res.status(400).json({ error: '年份或月份格式不正確' });
+  }
+  if (!['unlock', 'lock', 'auto'].includes(String(action || ''))) {
+    return res.status(400).json({ error: '無效的鎖定操作' });
+  }
+  const lockInfo = setMonthLockOverride(y, m, String(action));
+  res.json({ ok: true, lockInfo });
 });
 
 app.put('/api/admin/records', requireAdmin, (req, res) => {

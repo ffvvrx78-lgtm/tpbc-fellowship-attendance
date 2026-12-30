@@ -3,12 +3,34 @@ import {
   HISTORICAL_DATA,
   BLESSING_VERSES,
 } from '../data/historical-fellowships.mjs';
+import {
+  formatYearMonthKey,
+  parseLockOverrides,
+  evaluateMonthLock,
+} from '../shared/monthLock.mjs';
 
 const ZONES = ['樂齡', '婦女', '成青', '少年'];
 const OVERRIDES_KEY = 'tpbc_pages_overrides_v1';
+const LOCK_OVERRIDES_KEY = 'tpbc_pages_lock_overrides_v1';
 const PASSCODE_KEY = 'tpbc_pages_admin_passcode_v1';
 const LOCAL_TOKEN_KEY = 'tpbc_admin_token';
 const DEFAULT_PASSCODE = 'tpbc2026';
+
+function readLockOverrides() {
+  try {
+    return parseLockOverrides(localStorage.getItem(LOCK_OVERRIDES_KEY));
+  } catch {
+    return {};
+  }
+}
+
+function writeLockOverrides(obj) {
+  try {
+    localStorage.setItem(LOCK_OVERRIDES_KEY, JSON.stringify(obj));
+  } catch {
+    // ignore
+  }
+}
 
 function round1(val) {
   return val === null || val === undefined || Number.isNaN(val)
@@ -233,6 +255,7 @@ function computeFellowshipMonthState(fellowshipId, year, month) {
     consecutiveMonths,
     churchReportedCount: churchReportedIds.size,
     activeFellowshipTotal: activeIds.size,
+    lockInfo: evaluateMonthLock(year, month, readLockOverrides()),
   };
 }
 
@@ -262,6 +285,15 @@ export const localEngine = {
     const f = FELLOWSHIP_BY_ID.get(fid);
     if (!f) throw new Error('找不到指定團契');
     if (m < 1 || m > 12 || w < 1 || w > 5) throw new Error('請選擇正確的月份與週次');
+
+    const lockInfo = evaluateMonthLock(y, m, readLockOverrides());
+    if (lockInfo.isLocked) {
+      const err = new Error(
+        `${y}年${m}月報數已鎖定（截數日：${lockInfo.lockDeadlineLabel}），遊客未能填報或修改；如需補報請聯絡管理員解鎖。`
+      );
+      err.status = 423;
+      throw err;
+    }
 
     let parsedCount = null;
     if (status === 'normal') {
@@ -482,10 +514,15 @@ export const localEngine = {
           ? Math.max(...targetYearNorm.map((r) => r.count))
           : null;
 
+        const lockOverrides = readLockOverrides();
         const recentLogs = records
           .filter((r) => r.fellowship_id === f.id)
           .sort((a, b) => b.year - a.year || b.month - a.month || b.week - a.week)
-          .slice(0, 20);
+          .slice(0, 20)
+          .map((log) => ({
+            ...log,
+            isLocked: evaluateMonthLock(log.year, log.month, lockOverrides).isLocked,
+          }));
 
         const badges = [];
         if (fTotalCount >= 50) {
@@ -789,7 +826,27 @@ export const localEngine = {
       completionRate: rows.length ? Math.round((reportedCount / rows.length) * 100) : 0,
       rows,
       whatsappReminder,
+      lockInfo: evaluateMonthLock(y, m, readLockOverrides()),
     };
+  },
+
+  async adminSetMonthLock({ year, month, action }) {
+    checkAdminAuth();
+    const y = Number(year);
+    const m = Number(month);
+    const overrides = readLockOverrides();
+    const key = formatYearMonthKey(y, m);
+    if (action === 'unlock') {
+      overrides[key] = 'unlocked';
+    } else if (action === 'lock') {
+      const base = evaluateMonthLock(y, m, {});
+      if (base.autoLocked) delete overrides[key];
+      else overrides[key] = 'locked';
+    } else {
+      delete overrides[key];
+    }
+    writeLockOverrides(overrides);
+    return { ok: true, lockInfo: evaluateMonthLock(y, m, overrides) };
   },
 
   async adminUpdateRecord(payload) {

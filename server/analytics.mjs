@@ -1,4 +1,34 @@
-import { getDb } from './db.mjs';
+import { getDb, getSetting, setSetting } from './db.mjs';
+import {
+  MONTH_LOCK_SETTINGS_KEY,
+  formatYearMonthKey,
+  parseLockOverrides,
+  evaluateMonthLock,
+} from '../shared/monthLock.mjs';
+
+export function getMonthLockOverrides() {
+  return parseLockOverrides(getSetting(MONTH_LOCK_SETTINGS_KEY));
+}
+
+export function getMonthLockInfo(year, month) {
+  return evaluateMonthLock(year, month, getMonthLockOverrides());
+}
+
+export function setMonthLockOverride(year, month, action) {
+  const overrides = getMonthLockOverrides();
+  const key = formatYearMonthKey(year, month);
+  if (action === 'unlock') {
+    overrides[key] = 'unlocked';
+  } else if (action === 'lock') {
+    const base = evaluateMonthLock(year, month, {});
+    if (base.autoLocked) delete overrides[key];
+    else overrides[key] = 'locked';
+  } else {
+    delete overrides[key];
+  }
+  setSetting(MONTH_LOCK_SETTINGS_KEY, JSON.stringify(overrides));
+  return evaluateMonthLock(year, month, overrides);
+}
 
 export const ZONES = ['樂齡', '婦女', '成青', '少年'];
 
@@ -114,6 +144,7 @@ export function getFellowshipMonthState(fellowshipId, year, month) {
     consecutiveMonths,
     churchReportedCount: churchReportedRow ? churchReportedRow.cnt : 0,
     activeFellowshipTotal: activeTotalRow ? activeTotalRow.cnt : 31,
+    lockInfo: getMonthLockInfo(year, month),
   };
 }
 
@@ -319,6 +350,7 @@ export function getPublicStats({ fellowshipId = null, year = null } = {}) {
         `)
         .get(f.id, targetYear);
 
+      const lockOverrides = getMonthLockOverrides();
       const recentLogs = db
         .prepare(`
           SELECT year, month, week, count, status, note, updated_at
@@ -327,7 +359,11 @@ export function getPublicStats({ fellowshipId = null, year = null } = {}) {
           ORDER BY year DESC, month DESC, week DESC
           LIMIT 20
         `)
-        .all(f.id);
+        .all(f.id)
+        .map((log) => ({
+          ...log,
+          isLocked: evaluateMonthLock(log.year, log.month, lockOverrides).isLocked,
+        }));
 
       // 正向心理成就徽章（絕不負面評價，肯定忠心與相聚）
       const badges = [];
@@ -681,6 +717,7 @@ export function getAdminMonthlyBoard(year, month) {
     completionRate: rows.length ? Math.round((reportedCount / rows.length) * 100) : 0,
     rows,
     whatsappReminder,
+    lockInfo: getMonthLockInfo(year, month),
   };
 }
 
