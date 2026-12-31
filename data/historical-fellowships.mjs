@@ -917,7 +917,7 @@ export const HISTORICAL_DATA = {
       [72, 61, 74, 67, null],
       [null, 74, 74, 71, 68],
       [68, 62, 62, 71, null],
-      [null, null, null, null, null],
+      [68, 62, 62, null, 71],
     ],
     '宏青團': [
       [18, null, 25, null, null],
@@ -931,7 +931,7 @@ export const HISTORICAL_DATA = {
       [null, null, 35, null, null],
       [null, 35, null, 27, null],
       [32, null, 31, null, null],
-      [null, null, null, null, null],
+      [21, null, 29, null, null],
     ],
     '耀青團': [
       [53, 62, 53, 59, null],
@@ -945,7 +945,7 @@ export const HISTORICAL_DATA = {
       [54, 52, 63, 61, 64],
       [null, 64, 68, 64, 59],
       [58, 62, 52, 57, null],
-      [67, null, null, null, null],
+      [73, 57, 60, 72, 67],
     ],
     '沐青團': [
       [28, 32, 32, 31, null],
@@ -959,7 +959,7 @@ export const HISTORICAL_DATA = {
       [null, 27, 24, null, null],
       [null, 26, 31, 26, 27],
       [null, null, 28, null, null],
-      [null, null, null, null, null],
+      [29, 25, 29, null, null],
     ],
     '常頌青團': [
       ['休團', 47, 55, 42, null],
@@ -987,7 +987,7 @@ export const HISTORICAL_DATA = {
       [35, null, null, null, null],
       [null, null, null, null, null],
       [null, null, null, null, null],
-      [null, null, null, null, null],
+      [31, null, 33, null, null],
     ],
     '澤青團': [
       [67, 57, 64, 59, null],
@@ -1001,7 +1001,7 @@ export const HISTORICAL_DATA = {
       [63, 68, 61, 60, 63],
       [null, 82, 60, 63, 66],
       [69, 63, 67, 60, null],
-      [73, null, null, null, null],
+      [73, 59, 64, 76, 55],
     ],
     '萃欣團': [
       [null, 25, null, 40, null],
@@ -1071,7 +1071,7 @@ export const HISTORICAL_DATA = {
       [null, null, 12, null, null],
       [null, 20, null, 22, null],
       [9, null, 28, null, null],
-      [null, null, null, null, null],
+      [null, 13, null, 15, null],
     ],
     '以諾團': [
       [null, 52, null, null, null],
@@ -1155,7 +1155,7 @@ export const HISTORICAL_DATA = {
       [null, 6, null, null, null],
       [null, null, null, 8, 9],
       [null, null, null, null, null],
-      [null, null, null, null, null],
+      [9, 8, 19, null, null],
     ],
     '雅歌團': [
       [34, null, 13, null, null],
@@ -1309,7 +1309,7 @@ export const HISTORICAL_DATA = {
       [7, 6, 11, '休團', null],
       [8, null, null, null, null],
       [15, 9, 7, '休團', null],
-      [8, '團友婚禮', 5, 11, null], // W3/W4 補自線上表格 26年12月
+      [8, '團友婚禮', 4, 11, null],
     ],
     '雅各團': [
       [10, 7, 6, 8, null],
@@ -1323,7 +1323,7 @@ export const HISTORICAL_DATA = {
       [21, 22, 21, 20, null],
       [20, 22, 19, 20, null],
       [21, 16, 18, 21, 9],
-      [null, null, null, null, null],
+      [14, null, 11, 6, null],
     ],
     '所羅門團': [
       [12, 10, 11, 12, null],
@@ -1337,7 +1337,7 @@ export const HISTORICAL_DATA = {
       [10, 15, 7, 13, null],
       [11, 13, 12, 16, null],
       [15, 10, 16, 12, 18],
-      [null, null, null, null, null],
+      [11, null, 11, 6, null],
     ],
   },
 };
