@@ -21,6 +21,7 @@ import {
   Table2,
   Settings,
   FileSpreadsheet,
+  Crown,
 } from 'lucide-react';
 import { api, getStoredAdminToken, setStoredAdminToken } from '../api.js';
 import ResponsiveChart from './ResponsiveChart.jsx';
@@ -46,6 +47,7 @@ async function copyTextToClipboard(text) {
 export default function AdminPanel({ onClose, onDataChanged }) {
   const hkNow = getHongKongToday();
   const [authed, setAuthed] = useState(Boolean(getStoredAdminToken()));
+  const [adminRole, setAdminRole] = useState(''); // 'super_admin' | 'admin'
   const [verifying, setVerifying] = useState(Boolean(getStoredAdminToken()));
   const [passcode, setPasscode] = useState('');
   const [loginError, setLoginError] = useState('');
@@ -80,8 +82,11 @@ export default function AdminPanel({ onClose, onDataChanged }) {
   const [editMode, setEditMode] = useState('normal'); // normal | suspended | special | clear
   const [cellError, setCellError] = useState('');
 
-  // 更改密碼與 Excel 匯出
+  // 更改密碼（總管理員專屬）與 Excel 匯出
+  const [passcodeTarget, setPasscodeTarget] = useState('admin'); // 'admin' | 'super_admin'
   const [newPasscode, setNewPasscode] = useState('');
+  const [confirmPasscode, setConfirmPasscode] = useState('');
+  const [savingPasscode, setSavingPasscode] = useState(false);
   const [settingsMsg, setSettingsMsg] = useState('');
   const [settingsError, setSettingsError] = useState('');
   const [exportError, setExportError] = useState('');
@@ -95,10 +100,14 @@ export default function AdminPanel({ onClose, onDataChanged }) {
     if (!getStoredAdminToken()) return;
     api
       .adminVerify()
-      .then(() => setAuthed(true))
+      .then((res) => {
+        setAuthed(true);
+        setAdminRole(res?.role === 'super_admin' ? 'super_admin' : 'admin');
+      })
       .catch(() => {
         setStoredAdminToken('');
         setAuthed(false);
+        setAdminRole('');
       })
       .finally(() => setVerifying(false));
   }, []);
@@ -172,6 +181,7 @@ export default function AdminPanel({ onClose, onDataChanged }) {
     try {
       const res = await api.adminLogin(passcode);
       setStoredAdminToken(res.token);
+      setAdminRole(res.role === 'super_admin' ? 'super_admin' : 'admin');
       setAuthed(true);
       setPasscode('');
     } catch (err) {
@@ -184,6 +194,7 @@ export default function AdminPanel({ onClose, onDataChanged }) {
   const handleLogout = () => {
     setStoredAdminToken('');
     setAuthed(false);
+    setAdminRole('');
     onClose?.();
   };
 
@@ -303,13 +314,26 @@ export default function AdminPanel({ onClose, onDataChanged }) {
     e.preventDefault();
     setSettingsMsg('');
     setSettingsError('');
+    const clean = newPasscode.trim();
+    if (clean.length < 4) {
+      setSettingsError('新密碼長度必須至少為 4 個字元');
+      return;
+    }
+    if (clean !== confirmPasscode.trim()) {
+      setSettingsError('兩次輸入的新密碼不一致，請重新確認');
+      return;
+    }
+    setSavingPasscode(true);
     try {
-      const res = await api.adminChangePasscode(newPasscode);
+      const res = await api.adminChangePasscode(clean, passcodeTarget);
       if (res.token) setStoredAdminToken(res.token);
       setSettingsMsg(res.message || '密碼已更新');
       setNewPasscode('');
+      setConfirmPasscode('');
     } catch (err) {
       setSettingsError(err.message || '更新失敗');
+    } finally {
+      setSavingPasscode(false);
     }
   };
 
@@ -399,7 +423,7 @@ export default function AdminPanel({ onClose, onDataChanged }) {
                 type="password"
                 value={passcode}
                 onChange={(e) => setPasscode(e.target.value)}
-                placeholder="請輸入同工專用管理密碼"
+                placeholder="請輸入管理員或總管理員密碼"
                 autoComplete="current-password"
                 className="w-full h-12 px-4 rounded-2xl bg-[#F6F3EC] text-[16px] sm:text-[15px] border border-transparent focus:border-[#1E2B2A] focus:bg-white focus:outline-none transition"
               />
@@ -523,18 +547,38 @@ export default function AdminPanel({ onClose, onDataChanged }) {
       {/* 管理員頂部橫幅 */}
       <div className="bg-[#1E2B2A] text-white rounded-[26px] p-4 shadow-md flex items-center justify-between gap-2.5">
         <div className="flex items-center gap-2.5 sm:gap-3 min-w-0">
-          <div className="w-10 h-10 rounded-xl bg-amber-400/20 text-amber-300 flex items-center justify-center shrink-0">
-            <ShieldCheck className="w-5 h-5" />
+          <div
+            className={`w-10 h-10 rounded-xl flex items-center justify-center shrink-0 ${
+              adminRole === 'super_admin'
+                ? 'bg-amber-400/25 text-amber-300 ring-1 ring-amber-300/40'
+                : 'bg-amber-400/20 text-amber-300'
+            }`}
+          >
+            {adminRole === 'super_admin' ? (
+              <Crown className="w-5 h-5" />
+            ) : (
+              <ShieldCheck className="w-5 h-5" />
+            )}
           </div>
           <div className="min-w-0">
             <div className="text-[14px] sm:text-[15px] font-extrabold flex items-center gap-1.5 flex-wrap">
-              <span className="whitespace-nowrap">管理員牧養分析專區</span>
-              <span className="text-[10px] px-2 py-0.5 rounded-full bg-amber-400/20 text-amber-200 font-bold whitespace-nowrap shrink-0">
-                僅限內部
+              <span className="whitespace-nowrap">
+                {adminRole === 'super_admin' ? '總管理員專區' : '管理員牧養分析專區'}
+              </span>
+              <span
+                className={`text-[10px] px-2 py-0.5 rounded-full font-bold whitespace-nowrap shrink-0 ${
+                  adminRole === 'super_admin'
+                    ? 'bg-amber-400 text-[#1E2B2A]'
+                    : 'bg-amber-400/20 text-amber-200'
+                }`}
+              >
+                {adminRole === 'super_admin' ? '總管理員' : '一般管理員'}
               </span>
             </div>
             <p className="text-[11px] text-white/70 mt-0.5">
-              增長趨勢、關顧預警、每月截數監察與報表匯出
+              {adminRole === 'super_admin'
+                ? '擁有全部管理權限及更改其他管理員密碼權限'
+                : '增長趨勢、關顧預警、每月截數監察與報表匯出'}
             </p>
           </div>
         </div>
@@ -1326,36 +1370,124 @@ export default function AdminPanel({ onClose, onDataChanged }) {
             </div>
           </div>
 
-          <form
-            onSubmit={handleChangePasscode}
-            className="bg-white rounded-[24px] p-5 border border-[#E8E3D9] space-y-3"
-          >
-            <h3 className="text-sm font-extrabold text-[#1E2B2A] flex items-center gap-1.5">
-              <KeyRound className="w-4 h-4 text-[#D98A2B]" />
-              <span>更改管理員密碼</span>
-            </h3>
-            <input
-              type="password"
-              value={newPasscode}
-              onChange={(e) => setNewPasscode(e.target.value)}
-              placeholder="輸入新密碼（至少 4 個字元）"
-              autoComplete="new-password"
-              className="w-full h-11 px-4 rounded-2xl bg-[#F6F3EC] text-[16px] sm:text-sm focus:outline-none focus:bg-white focus:ring-2 focus:ring-[#1F6E5C]/30"
-            />
-            {settingsError && (
-              <p className="text-xs font-semibold text-rose-600">{settingsError}</p>
-            )}
-            {settingsMsg && (
-              <p className="text-xs font-semibold text-[#1F6E5C]">{settingsMsg}</p>
-            )}
-            <button
-              type="submit"
-              disabled={newPasscode.trim().length < 4}
-              className="w-full h-11 rounded-2xl bg-[#1E2B2A] text-white text-xs font-bold disabled:opacity-50"
+          {adminRole === 'super_admin' ? (
+            <form
+              onSubmit={handleChangePasscode}
+              className="bg-white rounded-[24px] p-5 border border-[#E8E3D9] space-y-3.5"
             >
-              更新管理員密碼
-            </button>
-          </form>
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <h3 className="text-sm font-extrabold text-[#1E2B2A] flex items-center gap-1.5">
+                  <Crown className="w-4 h-4 text-[#D98A2B]" />
+                  <span>管理員密碼管理</span>
+                </h3>
+                <span className="text-[10px] font-bold px-2.5 py-0.5 rounded-full bg-amber-100 text-amber-900">
+                  總管理員專屬
+                </span>
+              </div>
+
+              <div className="grid grid-cols-2 gap-1.5 bg-[#F4F1EA] p-1 rounded-2xl">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setPasscodeTarget('admin');
+                    setSettingsError('');
+                    setSettingsMsg('');
+                  }}
+                  className={`py-2 px-3 rounded-xl text-xs font-bold transition ${
+                    passcodeTarget === 'admin'
+                      ? 'bg-white text-[#1E2B2A] shadow-2xs'
+                      : 'text-[#6A7B78] hover:text-[#1E2B2A]'
+                  }`}
+                >
+                  更改一般管理員密碼
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setPasscodeTarget('super_admin');
+                    setSettingsError('');
+                    setSettingsMsg('');
+                  }}
+                  className={`py-2 px-3 rounded-xl text-xs font-bold transition ${
+                    passcodeTarget === 'super_admin'
+                      ? 'bg-white text-[#1E2B2A] shadow-2xs'
+                      : 'text-[#6A7B78] hover:text-[#1E2B2A]'
+                  }`}
+                >
+                  更改總管理員密碼
+                </button>
+              </div>
+
+              <p className="text-[11px] text-[#6B7C79] leading-relaxed">
+                {passcodeTarget === 'admin'
+                  ? '修改後，其他一般管理員的舊登入狀態會自動失效，必須使用新密碼重新登入；您的總管理員登入狀態不受影響。'
+                  : '修改總管理員自己的登入密碼（不可與一般管理員密碼相同），修改後其他裝置的總管理員連線將即時失效。'}
+              </p>
+
+              <div className="space-y-2.5">
+                <input
+                  type="password"
+                  value={newPasscode}
+                  onChange={(e) => {
+                    setNewPasscode(e.target.value);
+                    setSettingsError('');
+                  }}
+                  placeholder={
+                    passcodeTarget === 'admin'
+                      ? '輸入新的一般管理員密碼（至少 4 字元）'
+                      : '輸入新的總管理員密碼（至少 4 字元）'
+                  }
+                  autoComplete="new-password"
+                  className="w-full h-11 px-4 rounded-2xl bg-[#F6F3EC] text-[16px] sm:text-sm focus:outline-none focus:bg-white focus:ring-2 focus:ring-[#1F6E5C]/30"
+                />
+                <input
+                  type="password"
+                  value={confirmPasscode}
+                  onChange={(e) => {
+                    setConfirmPasscode(e.target.value);
+                    setSettingsError('');
+                  }}
+                  placeholder="再次輸入以確認新密碼"
+                  autoComplete="new-password"
+                  className="w-full h-11 px-4 rounded-2xl bg-[#F6F3EC] text-[16px] sm:text-sm focus:outline-none focus:bg-white focus:ring-2 focus:ring-[#1F6E5C]/30"
+                />
+              </div>
+
+              {settingsError && (
+                <p className="text-xs font-semibold text-rose-600">{settingsError}</p>
+              )}
+              {settingsMsg && (
+                <p className="text-xs font-semibold text-[#1F6E5C]">{settingsMsg}</p>
+              )}
+
+              <button
+                type="submit"
+                disabled={savingPasscode || newPasscode.trim().length < 4 || !confirmPasscode.trim()}
+                className="w-full h-11 rounded-2xl bg-[#1E2B2A] hover:bg-[#121B1A] text-white text-xs font-bold disabled:opacity-50 transition"
+              >
+                {savingPasscode
+                  ? '更新中…'
+                  : passcodeTarget === 'admin'
+                  ? '更新一般管理員密碼'
+                  : '更新總管理員密碼'}
+              </button>
+            </form>
+          ) : (
+            <div className="bg-white rounded-[24px] p-5 border border-[#E8E3D9] space-y-2">
+              <div className="flex items-center justify-between gap-2">
+                <h3 className="text-sm font-extrabold text-[#1E2B2A] flex items-center gap-1.5">
+                  <KeyRound className="w-4 h-4 text-[#83928F]" />
+                  <span>管理員密碼管理</span>
+                </h3>
+                <span className="text-[10px] font-bold px-2.5 py-0.5 rounded-full bg-[#F4F1EA] text-[#6B7C79]">
+                  僅限總管理員
+                </span>
+              </div>
+              <p className="text-xs text-[#6B7C79] leading-relaxed">
+                您目前以<strong>一般管理員</strong>身份登入，可使用數據分析、截數補錄、月份解鎖、表格同步及 Excel 報表匯出功能。更改管理員密碼僅限<strong>總管理員</strong>操作，如需重設密碼請聯絡總管理員。
+              </p>
+            </div>
+          )}
         </div>
       )}
 

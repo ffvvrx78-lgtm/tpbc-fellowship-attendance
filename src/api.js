@@ -84,11 +84,11 @@ const serverApi = {
       headers: adminHeaders(),
     }),
 
-  adminChangePasscode: (newPasscode) =>
+  adminChangePasscode: (newPasscode, targetRole = 'admin') =>
     request('/api/admin/change-passcode', {
       method: 'POST',
       headers: adminHeaders(),
-      body: JSON.stringify({ newPasscode }),
+      body: JSON.stringify({ newPasscode, targetRole }),
     }),
 
   getAdminAnalytics: ({ mode = 'yoy_25_26', zone = 'all' } = {}) =>

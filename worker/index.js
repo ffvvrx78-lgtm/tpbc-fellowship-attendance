@@ -138,14 +138,24 @@ async function getCurrentPasscodeHash(env) {
   );
 }
 
-async function signAdminToken(env) {
+async function getCurrentSuperAdminPasscodeHash(env) {
+  return (
+    (await getSetting(env.DB, 'super_admin_passcode_hash')) ||
+    (await hashPasscode(env.SUPER_ADMIN_PASSCODE || 'tpbc@2026'))
+  );
+}
+
+async function signAdminToken(env, role = 'admin') {
+  const safeRole = role === 'super_admin' ? 'super_admin' : 'admin';
   const [secret, passHash] = await Promise.all([
     getOrInitTokenSecret(env),
-    getCurrentPasscodeHash(env),
+    safeRole === 'super_admin'
+      ? getCurrentSuperAdminPasscodeHash(env)
+      : getCurrentPasscodeHash(env),
   ]);
   const payload = JSON.stringify({
-    role: 'admin',
-    pv: passHash.slice(0, 12), // 綁定當前密碼雜湊前綴：更改密碼後舊憑證立即失效
+    role: safeRole,
+    pv: passHash.slice(0, 12), // 綁定該角色當前密碼雜湊前綴：更改該角色密碼後其舊憑證立即失效
     exp: Date.now() + 1000 * 60 * 60 * 24 * 7,
   });
   const encoded = base64UrlEncode(encoder.encode(payload));
@@ -155,37 +165,55 @@ async function signAdminToken(env) {
 }
 
 async function verifyAdminToken(env, token) {
-  if (!token || typeof token !== 'string' || !token.includes('.')) return false;
+  if (!token || typeof token !== 'string' || !token.includes('.')) return null;
   const [encoded, sig] = token.split('.');
-  if (!encoded || !sig) return false;
+  if (!encoded || !sig) return null;
   try {
-    const [secret, passHash] = await Promise.all([
+    const [secret, adminHash, superHash] = await Promise.all([
       getOrInitTokenSecret(env),
       getCurrentPasscodeHash(env),
+      getCurrentSuperAdminPasscodeHash(env),
     ]);
     const key = await getHmacKey(secret);
     const sigBytes = base64UrlDecode(sig);
     const valid = await crypto.subtle.verify('HMAC', key, sigBytes, encoder.encode(encoded));
-    if (!valid) return false;
+    if (!valid) return null;
     const payloadStr = new TextDecoder().decode(base64UrlDecode(encoded));
     const data = JSON.parse(payloadStr);
-    return (
-      data.role === 'admin' &&
-      data.pv === passHash.slice(0, 12) &&
-      typeof data.exp === 'number' &&
-      data.exp > Date.now()
-    );
+    if (typeof data.exp !== 'number' || data.exp <= Date.now()) return null;
+    if (data.role === 'super_admin' && data.pv === superHash.slice(0, 12)) {
+      return { role: 'super_admin' };
+    }
+    if (data.role === 'admin' && data.pv === adminHash.slice(0, 12)) {
+      return { role: 'admin' };
+    }
+    return null;
   } catch {
-    return false;
+    return null;
   }
 }
 
-async function requireAdmin(request, env) {
+async function getAdminAuth(request, env) {
   const auth = request.headers.get('Authorization') || '';
   const token = auth.startsWith('Bearer ') ? auth.slice(7).trim() : '';
-  const ok = await verifyAdminToken(env, token);
-  if (!ok) {
+  return verifyAdminToken(env, token);
+}
+
+async function requireAdmin(request, env) {
+  const session = await getAdminAuth(request, env);
+  if (!session) {
     return jsonResponse({ error: '需要管理員權限，請先登入管理員專區。' }, 401);
+  }
+  return null;
+}
+
+async function requireSuperAdmin(request, env) {
+  const session = await getAdminAuth(request, env);
+  if (!session) {
+    return jsonResponse({ error: '需要總管理員權限，請先登入管理員專區。' }, 401);
+  }
+  if (session.role !== 'super_admin') {
+    return jsonResponse({ error: '此操作僅限總管理員權限，一般管理員不可更改密碼。' }, 403);
   }
   return null;
 }
@@ -1101,45 +1129,88 @@ export default {
         return jsonResponse(data);
       }
 
-      // 6. POST /api/admin/login
+      // 6. POST /api/admin/login（自動識別「總管理員」或「一般管理員」密碼）
       if (method === 'POST' && pathname === '/api/admin/login') {
         const body = await request.json().catch(() => ({}));
         const { passcode } = body;
         if (!passcode || typeof passcode !== 'string' || !passcode.trim()) {
           return jsonResponse({ error: '請輸入管理員密碼' }, 400);
         }
-        const storedHash = await getCurrentPasscodeHash(env);
-        const inputHash = await hashPasscode(passcode.trim());
-        if (!safeEqualStrings(storedHash, inputHash)) {
+        const [superHash, adminHash, inputHash] = await Promise.all([
+          getCurrentSuperAdminPasscodeHash(env),
+          getCurrentPasscodeHash(env),
+          hashPasscode(passcode.trim()),
+        ]);
+        let role = null;
+        if (safeEqualStrings(superHash, inputHash)) {
+          role = 'super_admin';
+        } else if (safeEqualStrings(adminHash, inputHash)) {
+          role = 'admin';
+        }
+        if (!role) {
           return jsonResponse({ error: '管理員密碼不正確，請再試一次。' }, 401);
         }
-        const token = await signAdminToken(env);
-        return jsonResponse({ ok: true, token });
+        const token = await signAdminToken(env, role);
+        return jsonResponse({ ok: true, token, role });
       }
 
       // 7. GET /api/admin/verify
       if (method === 'GET' && pathname === '/api/admin/verify') {
-        const denied = await requireAdmin(request, env);
-        if (denied) return denied;
-        return jsonResponse({ ok: true, role: 'admin' });
+        const session = await getAdminAuth(request, env);
+        if (!session) {
+          return jsonResponse({ error: '需要管理員權限，請先登入管理員專區。' }, 401);
+        }
+        return jsonResponse({ ok: true, role: session.role });
       }
 
-      // 8. POST /api/admin/change-passcode
+      // 8. POST /api/admin/change-passcode（僅限總管理員權限）
       if (method === 'POST' && pathname === '/api/admin/change-passcode') {
-        const denied = await requireAdmin(request, env);
+        const denied = await requireSuperAdmin(request, env);
         if (denied) return denied;
         const body = await request.json().catch(() => ({}));
-        const { newPasscode } = body;
+        const { newPasscode, targetRole = 'admin' } = body;
+        const safeTarget = targetRole === 'super_admin' ? 'super_admin' : 'admin';
         if (!newPasscode || typeof newPasscode !== 'string' || newPasscode.trim().length < 4) {
           return jsonResponse({ error: '新密碼長度必須至少為 4 個字元' }, 400);
         }
-        await setSetting(env.DB, 'admin_passcode_hash', await hashPasscode(newPasscode.trim()));
-        // 簽發新憑證供目前裝置續用，所有其他裝置的舊憑證立即失效
-        const token = await signAdminToken(env);
+        const clean = newPasscode.trim();
+        if (clean.length > 64) {
+          return jsonResponse({ error: '新密碼長度不可超過 64 個字元' }, 400);
+        }
+        const [newHash, superHash, adminHash] = await Promise.all([
+          hashPasscode(clean),
+          getCurrentSuperAdminPasscodeHash(env),
+          getCurrentPasscodeHash(env),
+        ]);
+
+        if (safeTarget === 'admin') {
+          if (safeEqualStrings(newHash, superHash)) {
+            return jsonResponse(
+              { error: '一般管理員密碼不可與總管理員密碼相同，以免混淆權限。' },
+              400
+            );
+          }
+          await setSetting(env.DB, 'admin_passcode_hash', newHash);
+          return jsonResponse({
+            ok: true,
+            targetRole: 'admin',
+            message: '一般管理員密碼已成功更新（舊一般管理員連線已自動失效，需以新密碼重新登入）',
+          });
+        }
+
+        if (safeEqualStrings(newHash, adminHash)) {
+          return jsonResponse(
+            { error: '總管理員密碼不可與一般管理員密碼相同，以免混淆權限。' },
+            400
+          );
+        }
+        await setSetting(env.DB, 'super_admin_passcode_hash', newHash);
+        const token = await signAdminToken(env, 'super_admin');
         return jsonResponse({
           ok: true,
+          targetRole: 'super_admin',
           token,
-          message: '管理員密碼已成功更新（已即時同步至雲端，其他裝置需以新密碼重新登入）',
+          message: '總管理員密碼已成功更新（其他裝置的總管理員連線已即時失效）',
         });
       }
 

@@ -58,13 +58,30 @@ app.use('/api', (_req, res, next) => {
   next();
 });
 
-// 管理員驗證中介層
+// 管理員驗證中介層（允許一般管理員與總管理員）
 function requireAdmin(req, res, next) {
   const auth = req.headers.authorization || '';
   const token = auth.startsWith('Bearer ') ? auth.slice(7).trim() : '';
-  if (!verifyAdminToken(token)) {
+  const session = verifyAdminToken(token);
+  if (!session) {
     return res.status(401).json({ error: '需要管理員權限，請先登入管理員專區。' });
   }
+  req.adminRole = session.role;
+  next();
+}
+
+// 總管理員專屬驗證中介層
+function requireSuperAdmin(req, res, next) {
+  const auth = req.headers.authorization || '';
+  const token = auth.startsWith('Bearer ') ? auth.slice(7).trim() : '';
+  const session = verifyAdminToken(token);
+  if (!session) {
+    return res.status(401).json({ error: '需要總管理員權限，請先登入管理員專區。' });
+  }
+  if (session.role !== 'super_admin') {
+    return res.status(403).json({ error: '此操作僅限總管理員權限，一般管理員不可更改密碼。' });
+  }
+  req.adminRole = session.role;
   next();
 }
 
@@ -236,26 +253,67 @@ app.post('/api/admin/login', (req, res) => {
   if (!passcode || typeof passcode !== 'string' || !passcode.trim()) {
     return res.status(400).json({ error: '請輸入管理員密碼' });
   }
-  const storedHash = getSetting('admin_passcode_hash');
-  if (!safeEqualHash(hashPasscode(passcode.trim()), storedHash)) {
+  const inputHash = hashPasscode(passcode.trim());
+  const superHash = getSetting('super_admin_passcode_hash');
+  const adminHash = getSetting('admin_passcode_hash');
+  let role = null;
+  if (safeEqualHash(inputHash, superHash)) {
+    role = 'super_admin';
+  } else if (safeEqualHash(inputHash, adminHash)) {
+    role = 'admin';
+  }
+  if (!role) {
     return res.status(401).json({ error: '管理員密碼不正確，請再試一次。' });
   }
-  const token = signAdminToken();
-  res.json({ ok: true, token });
+  const token = signAdminToken(role);
+  res.json({ ok: true, token, role });
 });
 
-app.get('/api/admin/verify', requireAdmin, (_req, res) => {
-  res.json({ ok: true, role: 'admin' });
+app.get('/api/admin/verify', requireAdmin, (req, res) => {
+  res.json({ ok: true, role: req.adminRole });
 });
 
-app.post('/api/admin/change-passcode', requireAdmin, (req, res) => {
-  const { newPasscode } = req.body || {};
+app.post('/api/admin/change-passcode', requireSuperAdmin, (req, res) => {
+  const { newPasscode, targetRole = 'admin' } = req.body || {};
+  const safeTarget = targetRole === 'super_admin' ? 'super_admin' : 'admin';
   if (!newPasscode || typeof newPasscode !== 'string' || newPasscode.trim().length < 4) {
     return res.status(400).json({ error: '新密碼最少需要 4 個字元' });
   }
-  setSetting('admin_passcode_hash', hashPasscode(newPasscode.trim()));
-  const token = signAdminToken();
-  res.json({ ok: true, token, message: '管理員密碼已更新（其他裝置需重新登入）' });
+  const clean = newPasscode.trim();
+  if (clean.length > 64) {
+    return res.status(400).json({ error: '新密碼長度不可超過 64 個字元' });
+  }
+  const newHash = hashPasscode(clean);
+  const superHash = getSetting('super_admin_passcode_hash');
+  const adminHash = getSetting('admin_passcode_hash');
+
+  if (safeTarget === 'admin') {
+    if (safeEqualHash(newHash, superHash)) {
+      return res
+        .status(400)
+        .json({ error: '一般管理員密碼不可與總管理員密碼相同，以免混淆權限。' });
+    }
+    setSetting('admin_passcode_hash', newHash);
+    return res.json({
+      ok: true,
+      targetRole: 'admin',
+      message: '一般管理員密碼已更新（舊一般管理員連線已自動失效，需以新密碼重新登入）',
+    });
+  }
+
+  if (safeEqualHash(newHash, adminHash)) {
+    return res
+      .status(400)
+      .json({ error: '總管理員密碼不可與一般管理員密碼相同，以免混淆權限。' });
+  }
+  setSetting('super_admin_passcode_hash', newHash);
+  const token = signAdminToken('super_admin');
+  res.json({
+    ok: true,
+    targetRole: 'super_admin',
+    token,
+    message: '總管理員密碼已更新（其他裝置的總管理員連線已即時失效）',
+  });
 });
 
 app.get('/api/admin/analytics', requireAdmin, (req, res) => {

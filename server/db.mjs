@@ -62,13 +62,23 @@ export function getDb() {
     );
   `);
 
-  // 初始化預設設定（預設管理員密碼：tpbc2026，可透過環境變數 ADMIN_PASSCODE 覆蓋）
+  // 初始化預設設定（一般管理員預設：tpbc2026；總管理員預設：tpbc@2026，均可透過環境變數覆蓋）
   const defaultPasscode = process.env.ADMIN_PASSCODE || 'tpbc2026';
   const existingPass = db.prepare('SELECT value FROM app_settings WHERE key = ?').get('admin_passcode_hash');
   if (!existingPass) {
     db.prepare('INSERT INTO app_settings (key, value) VALUES (?, ?)').run(
       'admin_passcode_hash',
       hashPasscode(defaultPasscode)
+    );
+  }
+  const defaultSuperPasscode = process.env.SUPER_ADMIN_PASSCODE || 'tpbc@2026';
+  const existingSuperPass = db
+    .prepare('SELECT value FROM app_settings WHERE key = ?')
+    .get('super_admin_passcode_hash');
+  if (!existingSuperPass) {
+    db.prepare('INSERT INTO app_settings (key, value) VALUES (?, ?)').run(
+      'super_admin_passcode_hash',
+      hashPasscode(defaultSuperPasscode)
     );
   }
   const existingSecret = db.prepare('SELECT value FROM app_settings WHERE key = ?').get('token_secret');
@@ -96,12 +106,16 @@ export function setSetting(key, value) {
   ).run(key, value);
 }
 
-export function signAdminToken() {
+export function signAdminToken(role = 'admin') {
+  const safeRole = role === 'super_admin' ? 'super_admin' : 'admin';
   const secret = getSetting('token_secret');
-  const passHash = getSetting('admin_passcode_hash') || '';
+  const passHash =
+    safeRole === 'super_admin'
+      ? getSetting('super_admin_passcode_hash') || ''
+      : getSetting('admin_passcode_hash') || '';
   const payload = JSON.stringify({
-    role: 'admin',
-    pv: passHash.slice(0, 12), // 綁定當前密碼雜湊前綴：更改密碼後舊 Token 立即失效
+    role: safeRole,
+    pv: passHash.slice(0, 12), // 綁定該角色當前密碼雜湊前綴：更改該角色密碼後舊 Token 立即失效
     exp: Date.now() + 1000 * 60 * 60 * 24 * 7, // 7 天有效
   });
   const encoded = Buffer.from(payload).toString('base64url');
@@ -110,23 +124,26 @@ export function signAdminToken() {
 }
 
 export function verifyAdminToken(token) {
-  if (!token || typeof token !== 'string' || !token.includes('.')) return false;
+  if (!token || typeof token !== 'string' || !token.includes('.')) return null;
   const secret = getSetting('token_secret');
-  const passHash = getSetting('admin_passcode_hash') || '';
+  const adminHash = getSetting('admin_passcode_hash') || '';
+  const superHash = getSetting('super_admin_passcode_hash') || '';
   const [encoded, sig] = token.split('.');
   const expectedSig = crypto.createHmac('sha256', secret).update(encoded).digest('base64url');
-  if (sig.length !== expectedSig.length) return false;
-  if (!crypto.timingSafeEqual(Buffer.from(sig), Buffer.from(expectedSig))) return false;
+  if (sig.length !== expectedSig.length) return null;
+  if (!crypto.timingSafeEqual(Buffer.from(sig), Buffer.from(expectedSig))) return null;
   try {
     const data = JSON.parse(Buffer.from(encoded, 'base64url').toString('utf8'));
-    return (
-      data.role === 'admin' &&
-      data.pv === passHash.slice(0, 12) &&
-      typeof data.exp === 'number' &&
-      data.exp > Date.now()
-    );
+    if (typeof data.exp !== 'number' || data.exp <= Date.now()) return null;
+    if (data.role === 'super_admin' && data.pv === superHash.slice(0, 12)) {
+      return { role: 'super_admin' };
+    }
+    if (data.role === 'admin' && data.pv === adminHash.slice(0, 12)) {
+      return { role: 'admin' };
+    }
+    return null;
   } catch {
-    return false;
+    return null;
   }
 }
 

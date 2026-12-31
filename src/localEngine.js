@@ -20,8 +20,10 @@ const ZONES = ['樂齡', '婦女', '成青', '少年'];
 const OVERRIDES_KEY = 'tpbc_pages_overrides_v1';
 const LOCK_OVERRIDES_KEY = 'tpbc_pages_lock_overrides_v1';
 const PASSCODE_KEY = 'tpbc_pages_admin_passcode_v1';
+const SUPER_PASSCODE_KEY = 'tpbc_pages_super_admin_passcode_v1';
 const LOCAL_TOKEN_KEY = 'tpbc_admin_token';
 const DEFAULT_PASSCODE = 'tpbc2026';
+const DEFAULT_SUPER_PASSCODE = 'tpbc@2026';
 
 function readLockOverrides() {
   try {
@@ -158,19 +160,62 @@ function getStoredPasscode() {
   }
 }
 
-function checkAdminAuth() {
+function getStoredSuperPasscode() {
+  try {
+    return localStorage.getItem(SUPER_PASSCODE_KEY) || DEFAULT_SUPER_PASSCODE;
+  } catch {
+    return DEFAULT_SUPER_PASSCODE;
+  }
+}
+
+function simpleTag(str) {
+  let h = 2166136261;
+  for (let i = 0; i < str.length; i++) {
+    h ^= str.charCodeAt(i);
+    h = Math.imul(h, 16777619);
+  }
+  return (h >>> 0).toString(16);
+}
+
+function makeLocalToken(role, passcode) {
+  return `local-${role}-${simpleTag(passcode)}:${Date.now()}`;
+}
+
+function getLocalAuthRole() {
   let token = '';
   try {
     token = sessionStorage.getItem(LOCAL_TOKEN_KEY) || '';
   } catch {
     token = '';
   }
-  const expectedPrefix = `local-admin-${getStoredPasscode().length}:`;
-  if (!token || !token.startsWith(expectedPrefix)) {
+  if (!token) return null;
+  if (token.startsWith(`local-super_admin-${simpleTag(getStoredSuperPasscode())}:`)) {
+    return 'super_admin';
+  }
+  if (token.startsWith(`local-admin-${simpleTag(getStoredPasscode())}:`)) {
+    return 'admin';
+  }
+  return null;
+}
+
+function checkAdminAuth() {
+  const role = getLocalAuthRole();
+  if (!role) {
     const err = new Error('需要管理員權限，請先登入管理員專區。');
     err.status = 401;
     throw err;
   }
+  return role;
+}
+
+function checkSuperAdminAuth() {
+  const role = checkAdminAuth();
+  if (role !== 'super_admin') {
+    const err = new Error('此操作僅限總管理員權限，一般管理員不可更改密碼。');
+    err.status = 403;
+    throw err;
+  }
+  return role;
 }
 
 function computeFellowshipMonthState(fellowshipId, year, month) {
@@ -635,31 +680,55 @@ export const localEngine = {
   },
 
   async adminLogin(passcode) {
-    if (!passcode || String(passcode).trim() !== getStoredPasscode()) {
-      const err = new Error('管理員密碼不正確，請再試一次。');
-      err.status = 401;
-      throw err;
+    const clean = String(passcode || '').trim();
+    const superPass = getStoredSuperPasscode();
+    const adminPass = getStoredPasscode();
+    if (clean && clean === superPass) {
+      return { ok: true, token: makeLocalToken('super_admin', superPass), role: 'super_admin' };
     }
-    const stored = getStoredPasscode();
-    return { ok: true, token: `local-admin-${stored.length}:${Date.now()}` };
+    if (clean && clean === adminPass) {
+      return { ok: true, token: makeLocalToken('admin', adminPass), role: 'admin' };
+    }
+    const err = new Error('管理員密碼不正確，請再試一次。');
+    err.status = 401;
+    throw err;
   },
 
   async adminVerify() {
-    checkAdminAuth();
-    return { ok: true, role: 'admin' };
+    const role = checkAdminAuth();
+    return { ok: true, role };
   },
 
-  async adminChangePasscode(newPasscode) {
-    checkAdminAuth();
+  async adminChangePasscode(newPasscode, targetRole = 'admin') {
+    checkSuperAdminAuth();
+    const safeTarget = targetRole === 'super_admin' ? 'super_admin' : 'admin';
     const clean = String(newPasscode || '').trim();
     if (clean.length < 4) {
       throw new Error('新密碼長度必須至少為 4 個字元');
     }
-    localStorage.setItem(PASSCODE_KEY, clean);
+    if (clean.length > 64) {
+      throw new Error('新密碼長度不可超過 64 個字元');
+    }
+    if (safeTarget === 'admin') {
+      if (clean === getStoredSuperPasscode()) {
+        throw new Error('一般管理員密碼不可與總管理員密碼相同，以免混淆權限。');
+      }
+      localStorage.setItem(PASSCODE_KEY, clean);
+      return {
+        ok: true,
+        targetRole: 'admin',
+        message: '一般管理員密碼已成功更新（已儲存於此裝置瀏覽器）',
+      };
+    }
+    if (clean === getStoredPasscode()) {
+      throw new Error('總管理員密碼不可與一般管理員密碼相同，以免混淆權限。');
+    }
+    localStorage.setItem(SUPER_PASSCODE_KEY, clean);
     return {
       ok: true,
-      token: `local-admin-${clean.length}:${Date.now()}`,
-      message: '管理員密碼已成功更新（已儲存於此裝置瀏覽器）',
+      targetRole: 'super_admin',
+      token: makeLocalToken('super_admin', clean),
+      message: '總管理員密碼已成功更新（已儲存於此裝置瀏覽器）',
     };
   },
 
