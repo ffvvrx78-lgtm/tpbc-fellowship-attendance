@@ -34,6 +34,10 @@ import {
   fetchAndParseSheetMonth,
   computeSyncDiff,
 } from '../shared/sheetSync.mjs';
+import {
+  buildFellowshipWorkbookXlsx,
+  buildSingleMonthPasteTsv,
+} from '../shared/fellowshipXlsx.mjs';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -461,6 +465,67 @@ app.get('/api/admin/export-csv', requireAdmin, (req, res) => {
     `attachment; filename="TPBC_Fellowship_${year}.csv"`
   );
   res.send(csv);
+});
+
+app.get('/api/admin/export-xlsx', requireAdmin, (req, res) => {
+  const hk = getHongKongToday();
+  const rawYear = Number(req.query.year) || hk.year;
+  const year = rawYear >= 2020 && rawYear <= 2035 ? rawYear : hk.year;
+  const monthParam = req.query.month;
+  const month = monthParam !== undefined && monthParam !== '' ? Number(monthParam) : null;
+  if (month !== null && (!Number.isInteger(month) || month < 1 || month > 12)) {
+    return res.status(400).json({ error: '月份參數無效（須為 1 至 12）' });
+  }
+
+  const fellowships = db
+    .prepare('SELECT id, name, zone, sort_order, is_active FROM fellowships ORDER BY sort_order ASC')
+    .all();
+  const records =
+    month !== null
+      ? db
+          .prepare(
+            'SELECT fellowship_id, month, week, count, status, note FROM attendance_records WHERE year = ? AND month = ?'
+          )
+          .all(year, month)
+      : db
+          .prepare(
+            'SELECT fellowship_id, month, week, count, status, note FROM attendance_records WHERE year = ?'
+          )
+          .all(year);
+
+  const xlsxBytes = buildFellowshipWorkbookXlsx({ year, month, fellowships, records });
+  const suffix = month !== null ? `_${String(month).padStart(2, '0')}` : '';
+  res.setHeader(
+    'Content-Type',
+    'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'
+  );
+  res.setHeader(
+    'Content-Disposition',
+    `attachment; filename="TPBC_Fellowship_${year}${suffix}.xlsx"`
+  );
+  res.send(Buffer.from(xlsxBytes));
+});
+
+app.get('/api/admin/export-month-tsv', requireAdmin, (req, res) => {
+  const hk = getHongKongToday();
+  const rawYear = Number(req.query.year) || hk.year;
+  const year = rawYear >= 2020 && rawYear <= 2035 ? rawYear : hk.year;
+  const month = Number(req.query.month) || hk.month;
+  if (!Number.isInteger(month) || month < 1 || month > 12) {
+    return res.status(400).json({ error: '月份參數無效（須為 1 至 12）' });
+  }
+
+  const fellowships = db
+    .prepare('SELECT id, name, zone, sort_order, is_active FROM fellowships ORDER BY sort_order ASC')
+    .all();
+  const records = db
+    .prepare(
+      'SELECT fellowship_id, month, week, count, status, note FROM attendance_records WHERE year = ? AND month = ?'
+    )
+    .all(year, month);
+
+  const result = buildSingleMonthPasteTsv({ year, month, fellowships, records });
+  res.json({ ok: true, ...result });
 });
 
 // 正式建置靜態檔服務（支援手機與電腦直接訪問同一埠口）

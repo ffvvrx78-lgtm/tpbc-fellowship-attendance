@@ -26,6 +26,22 @@ import { api, getStoredAdminToken, setStoredAdminToken } from '../api.js';
 import ResponsiveChart from './ResponsiveChart.jsx';
 import SheetSyncPanel from './SheetSyncPanel.jsx';
 import { getHongKongToday, parseStrictCount } from '../../shared/monthLock.mjs';
+import { getMonthPasteStartCell, colIndexToLetter } from '../../shared/fellowshipXlsx.mjs';
+
+async function copyTextToClipboard(text) {
+  if (navigator.clipboard?.writeText) {
+    await navigator.clipboard.writeText(text);
+    return;
+  }
+  const ta = document.createElement('textarea');
+  ta.value = text;
+  ta.style.position = 'fixed';
+  ta.style.opacity = '0';
+  document.body.appendChild(ta);
+  ta.select();
+  document.execCommand('copy');
+  ta.remove();
+}
 
 export default function AdminPanel({ onClose, onDataChanged }) {
   const hkNow = getHongKongToday();
@@ -64,10 +80,16 @@ export default function AdminPanel({ onClose, onDataChanged }) {
   const [editMode, setEditMode] = useState('normal'); // normal | suspended | special | clear
   const [cellError, setCellError] = useState('');
 
-  // 更改密碼與匯出
+  // 更改密碼與 Excel 匯出
   const [newPasscode, setNewPasscode] = useState('');
   const [settingsMsg, setSettingsMsg] = useState('');
   const [settingsError, setSettingsError] = useState('');
+  const [exportError, setExportError] = useState('');
+  const [exportYear, setExportYear] = useState(hkNow.year);
+  const [exportMonth, setExportMonth] = useState(hkNow.month);
+  const [exportingKey, setExportingKey] = useState('');
+  const [copiedPasteInfo, setCopiedPasteInfo] = useState(null);
+  const [boardExcelNotice, setBoardExcelNotice] = useState(null);
 
   useEffect(() => {
     if (!getStoredAdminToken()) return;
@@ -168,22 +190,44 @@ export default function AdminPanel({ onClose, onDataChanged }) {
   const handleCopyWhatsapp = async () => {
     if (!boardData?.whatsappReminder) return;
     try {
-      if (navigator.clipboard?.writeText) {
-        await navigator.clipboard.writeText(boardData.whatsappReminder);
-      } else {
-        const ta = document.createElement('textarea');
-        ta.value = boardData.whatsappReminder;
-        ta.style.position = 'fixed';
-        ta.style.opacity = '0';
-        document.body.appendChild(ta);
-        ta.select();
-        document.execCommand('copy');
-        ta.remove();
-      }
+      await copyTextToClipboard(boardData.whatsappReminder);
       setCopiedWa(true);
       setTimeout(() => setCopiedWa(false), 2200);
     } catch {
       setBoardError('無法自動複製，請手動長按複製');
+    }
+  };
+
+  const handleCopyBoardMonthPaste = async () => {
+    setBoardError('');
+    setExportingKey('board-paste');
+    try {
+      const res = await api.getAdminMonthPasteTsv(boardYear, boardMonth);
+      await copyTextToClipboard(res.tsv);
+      setBoardExcelNotice({
+        year: res.year,
+        month: res.month,
+        startCell: res.startCell,
+        endCell: res.endCell,
+        filledCells: res.filledCells,
+        reportedFellowships: res.reportedFellowships,
+      });
+    } catch (err) {
+      setBoardError(err.message || '複製本月 Excel 貼上區塊失敗');
+    } finally {
+      setExportingKey('');
+    }
+  };
+
+  const handleDownloadBoardMonthXlsx = async () => {
+    setBoardError('');
+    setExportingKey('board-xlsx');
+    try {
+      await api.downloadAdminXlsx(boardYear, boardMonth);
+    } catch (err) {
+      setBoardError(err.message || '匯出本月 Excel 失敗');
+    } finally {
+      setExportingKey('');
     }
   };
 
@@ -270,11 +314,48 @@ export default function AdminPanel({ onClose, onDataChanged }) {
   };
 
   const handleDownloadCsv = async (y) => {
-    setSettingsError('');
+    setExportError('');
+    setExportingKey(`csv-${y}`);
     try {
       await api.downloadAdminCsv(y);
     } catch (err) {
-      setSettingsError(err.message || '匯出報表失敗，請重新登入後再試');
+      setExportError(err.message || '匯出報表失敗，請重新登入後再試');
+    } finally {
+      setExportingKey('');
+    }
+  };
+
+  const handleDownloadXlsx = async (y, m = null) => {
+    setExportError('');
+    const key = m !== null ? `xlsx-month-${y}-${m}` : `xlsx-year-${y}`;
+    setExportingKey(key);
+    try {
+      await api.downloadAdminXlsx(y, m);
+    } catch (err) {
+      setExportError(err.message || '匯出 Excel 失敗，請重新登入後再試');
+    } finally {
+      setExportingKey('');
+    }
+  };
+
+  const handleCopyMonthPaste = async (y, m) => {
+    setExportError('');
+    setExportingKey(`paste-${y}-${m}`);
+    try {
+      const res = await api.getAdminMonthPasteTsv(y, m);
+      await copyTextToClipboard(res.tsv);
+      setCopiedPasteInfo({
+        year: res.year,
+        month: res.month,
+        startCell: res.startCell,
+        endCell: res.endCell,
+        filledCells: res.filledCells,
+        reportedFellowships: res.reportedFellowships,
+      });
+    } catch (err) {
+      setExportError(err.message || '複製本月貼上區塊失敗，請重新登入後再試');
+    } finally {
+      setExportingKey('');
     }
   };
 
@@ -909,15 +990,75 @@ export default function AdminPanel({ onClose, onDataChanged }) {
                     已報 <strong className="font-num text-[#1F6E5C]">{boardData.reportedCount}</strong> / {boardData.totalActive} 團
                     （完成率 <strong className="font-num">{boardData.completionRate}%</strong>）
                   </div>
-                  <button
-                    type="button"
-                    onClick={handleCopyWhatsapp}
-                    className="px-3 py-1.5 rounded-xl bg-[#E8F4F0] hover:bg-[#D4EBE3] text-[#1F6E5C] text-xs font-bold flex items-center gap-1.5 transition"
-                  >
-                    {copiedWa ? <Check className="w-3.5 h-3.5" /> : <Copy className="w-3.5 h-3.5" />}
-                    <span>{copiedWa ? '已複製提醒訊息！' : '複製 WhatsApp 催報清單'}</span>
-                  </button>
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <button
+                      type="button"
+                      onClick={handleCopyWhatsapp}
+                      className="px-3 py-1.5 rounded-xl bg-[#E8F4F0] hover:bg-[#D4EBE3] text-[#1F6E5C] text-xs font-bold flex items-center gap-1.5 transition"
+                    >
+                      {copiedWa ? <Check className="w-3.5 h-3.5" /> : <Copy className="w-3.5 h-3.5" />}
+                      <span>{copiedWa ? '已複製提醒！' : 'WhatsApp 催報'}</span>
+                    </button>
+                    <button
+                      type="button"
+                      disabled={exportingKey === 'board-paste'}
+                      onClick={handleCopyBoardMonthPaste}
+                      className="px-3 py-1.5 rounded-xl bg-[#1F6E5C] hover:bg-[#17594A] disabled:opacity-50 text-white text-xs font-bold flex items-center gap-1.5 transition active:scale-95"
+                    >
+                      {boardExcelNotice &&
+                      boardExcelNotice.year === boardYear &&
+                      boardExcelNotice.month === boardMonth ? (
+                        <Check className="w-3.5 h-3.5" />
+                      ) : (
+                        <Copy className="w-3.5 h-3.5" />
+                      )}
+                      <span>
+                        {exportingKey === 'board-paste' ? '複製中…' : '複製本月貼上塊'}
+                      </span>
+                    </button>
+                    <button
+                      type="button"
+                      disabled={exportingKey === 'board-xlsx'}
+                      onClick={handleDownloadBoardMonthXlsx}
+                      className="px-3 py-1.5 rounded-xl bg-[#F4F1EA] hover:bg-[#E8E3D9] disabled:opacity-50 text-[#1E2B2A] text-xs font-bold flex items-center gap-1.5 transition active:scale-95"
+                    >
+                      <FileSpreadsheet className="w-3.5 h-3.5 text-[#1F6E5C]" />
+                      <span>
+                        {exportingKey === 'board-xlsx' ? '匯出中…' : '下載本月 .xlsx'}
+                      </span>
+                    </button>
+                  </div>
                 </div>
+
+                {boardExcelNotice &&
+                  boardExcelNotice.year === boardYear &&
+                  boardExcelNotice.month === boardMonth && (
+                    <div className="rounded-xl px-3 py-2 bg-[#EEF7F4] border border-[#B6DDD0] text-[#17594A] text-[11px] leading-relaxed flex items-start justify-between gap-2">
+                      <div>
+                        <strong>
+                          已複製 {boardExcelNotice.year} 年 {boardExcelNotice.month} 月貼上區塊
+                        </strong>
+                        （{boardExcelNotice.reportedFellowships} 團、共{' '}
+                        <span className="font-num">{boardExcelNotice.filledCells}</span> 格）！打開教會主檔 Excel「團契」分頁，點選{' '}
+                        <span className="font-num font-extrabold px-1.5 py-0.5 rounded bg-white border border-[#B6DDD0]">
+                          {boardExcelNotice.startCell}
+                        </span>{' '}
+                        按 <strong>Ctrl+V</strong> 即可對齊貼入（範圍{' '}
+                        <span className="font-num">
+                          {boardExcelNotice.startCell}:{boardExcelNotice.endCell}
+                        </span>
+                        ），保留原有全部公式。
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => setBoardExcelNotice(null)}
+                        className="text-[#1F6E5C]/70 hover:text-[#1F6E5C] shrink-0"
+                        aria-label="關閉提示"
+                      >
+                        <X className="w-3.5 h-3.5" />
+                      </button>
+                    </div>
+                  )}
               </div>
             )}
           </div>
@@ -1019,26 +1160,169 @@ export default function AdminPanel({ onClose, onDataChanged }) {
       {/* ================= 子頁 5：執事會報表匯出與管理員密碼設定 ================= */}
       {tab === 'settings' && (
         <div className="space-y-4">
-          <div className="bg-white rounded-[24px] p-5 border border-[#E8E3D9] space-y-3">
-            <h3 className="text-sm font-extrabold text-[#1E2B2A] flex items-center gap-1.5">
-              <Download className="w-4 h-4 text-[#1F6E5C]" />
-              <span>匯出年度團契人數報表（Excel 相容 CSV）</span>
-            </h3>
-            <p className="text-xs text-[#6B7C79] leading-relaxed">
-              可直接於 Microsoft Excel 或 Google Sheets 開啟，包含 1–12 月第 1–5 週及每月平均、全年平均，方便呈交執事會報告。
-            </p>
-            <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 pt-1">
-              {[2024, 2025, 2026, 2027].map((y) => (
-                <button
-                  key={y}
-                  type="button"
-                  onClick={() => handleDownloadCsv(y)}
-                  className="py-3 rounded-2xl bg-[#E8F4F0] hover:bg-[#D4EBE3] text-[#1F6E5C] font-bold text-xs font-num flex items-center justify-center gap-1.5 transition active:scale-95"
+          {/* 1. 一鍵下載全年「團契」格式 Excel (.xlsx) */}
+          <div className="bg-white rounded-[24px] p-5 border border-[#E8E3D9] space-y-3.5">
+            <div className="flex items-start justify-between gap-2">
+              <div>
+                <h3 className="text-sm font-extrabold text-[#1E2B2A] flex items-center gap-1.5">
+                  <FileSpreadsheet className="w-4 h-4 text-[#1F6E5C]" />
+                  <span>一鍵輸出教會「團契」格式 Excel（.xlsx）</span>
+                </h3>
+                <p className="text-xs text-[#6B7C79] leading-relaxed mt-1">
+                  完全比照教會總表「團契」分頁排版：保留 A–BX 欄對齊（B 欄留白對齊）、凍結標題窗格、樂齡／婦女／成青／少年分區及即時公式（各團月均、全年平均、牧區合共及全教會總人數），無 <span className="font-num">#DIV/0!</span> 雜訊。
+                </p>
+              </div>
+            </div>
+
+            <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 pt-0.5">
+              {[2024, 2025, 2026, 2027].map((y) => {
+                const busy = exportingKey === `xlsx-year-${y}`;
+                return (
+                  <button
+                    key={y}
+                    type="button"
+                    disabled={Boolean(exportingKey)}
+                    onClick={() => handleDownloadXlsx(y)}
+                    className="py-3 rounded-2xl bg-[#1F6E5C] hover:bg-[#17594A] disabled:opacity-55 text-white font-bold text-xs font-num flex items-center justify-center gap-1.5 transition active:scale-95 shadow-xs"
+                  >
+                    <Download className="w-3.5 h-3.5" />
+                    <span>{busy ? '產生中…' : `${y} 年 .xlsx`}</span>
+                  </button>
+                );
+              })}
+            </div>
+
+            {/* 2. 月尾快速匯入教會主檔（單月對齊複製貼上 ＋ 單月 .xlsx） */}
+            <div className="rounded-2xl bg-[#FAF8F4] border border-[#EAE5DC] p-3.5 space-y-3">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div>
+                  <div className="text-xs font-extrabold text-[#1E2B2A]">
+                    月尾快速匯入主檔（單月對齊，保留原檔所有分頁與公式）
+                  </div>
+                  <div className="text-[11px] text-[#6B7C79] mt-0.5">
+                    複製本月 31 團 × 5 週區塊（已自動留空牧區標題與合共列），直接貼入教會主檔「團契」分頁即可！
+                  </div>
+                </div>
+                <span className="text-[11px] font-bold font-num px-2.5 py-1 rounded-xl bg-white border border-[#DCD8CE] text-[#1F6E5C] shrink-0">
+                  主檔貼上位置：{getMonthPasteStartCell(exportMonth)}:
+                  {colIndexToLetter(3 + (exportMonth - 1) * 6 + 4)}40
+                </span>
+              </div>
+
+              <div className="grid grid-cols-2 gap-2">
+                <select
+                  value={exportYear}
+                  onChange={(e) => {
+                    setExportYear(Number(e.target.value));
+                    setCopiedPasteInfo(null);
+                  }}
+                  aria-label="選擇匯出年份"
+                  className="h-10 px-3 rounded-xl bg-white border border-[#E2DDD3] text-[16px] sm:text-xs font-bold font-num text-[#1E2B2A] focus:outline-none focus:ring-2 focus:ring-[#1F6E5C]/30"
                 >
-                  <Download className="w-3.5 h-3.5" />
-                  <span>{y} 年報表</span>
+                  {[2024, 2025, 2026, 2027].map((y) => (
+                    <option key={y} value={y}>
+                      {y} 年
+                    </option>
+                  ))}
+                </select>
+                <select
+                  value={exportMonth}
+                  onChange={(e) => {
+                    setExportMonth(Number(e.target.value));
+                    setCopiedPasteInfo(null);
+                  }}
+                  aria-label="選擇匯出月份"
+                  className="h-10 px-3 rounded-xl bg-white border border-[#E2DDD3] text-[16px] sm:text-xs font-bold font-num text-[#1E2B2A] focus:outline-none focus:ring-2 focus:ring-[#1F6E5C]/30"
+                >
+                  {Array.from({ length: 12 }, (_, i) => i + 1).map((m) => (
+                    <option key={m} value={m}>
+                      {m} 月（起點 {getMonthPasteStartCell(m)}）
+                    </option>
+                  ))}
+                </select>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                <button
+                  type="button"
+                  disabled={Boolean(exportingKey)}
+                  onClick={() => handleCopyMonthPaste(exportYear, exportMonth)}
+                  className="h-11 px-4 rounded-xl bg-[#E8F4F0] hover:bg-[#D4EBE3] disabled:opacity-55 text-[#1F6E5C] font-extrabold text-xs flex items-center justify-center gap-1.5 transition active:scale-95"
+                >
+                  {copiedPasteInfo &&
+                  copiedPasteInfo.year === exportYear &&
+                  copiedPasteInfo.month === exportMonth ? (
+                    <Check className="w-4 h-4" />
+                  ) : (
+                    <Copy className="w-4 h-4" />
+                  )}
+                  <span>
+                    {exportingKey === `paste-${exportYear}-${exportMonth}`
+                      ? '正在準備資料…'
+                      : `一鍵複製 ${exportMonth} 月主檔貼上區塊`}
+                  </span>
                 </button>
-              ))}
+                <button
+                  type="button"
+                  disabled={Boolean(exportingKey)}
+                  onClick={() => handleDownloadXlsx(exportYear, exportMonth)}
+                  className="h-11 px-4 rounded-xl bg-white hover:bg-[#F2EFE8] disabled:opacity-55 border border-[#DDD7CB] text-[#1E2B2A] font-bold text-xs flex items-center justify-center gap-1.5 transition active:scale-95"
+                >
+                  <FileSpreadsheet className="w-4 h-4 text-[#1F6E5C]" />
+                  <span>
+                    {exportingKey === `xlsx-month-${exportYear}-${exportMonth}`
+                      ? '產生中…'
+                      : `下載 ${exportYear}年${exportMonth}月 單月 .xlsx`}
+                  </span>
+                </button>
+              </div>
+
+              {copiedPasteInfo &&
+                copiedPasteInfo.year === exportYear &&
+                copiedPasteInfo.month === exportMonth && (
+                  <div className="rounded-xl p-3 bg-[#EEF7F4] border border-[#B6DDD0] text-[#17594A] text-xs leading-relaxed">
+                    <div className="font-extrabold">
+                      已複製 {copiedPasteInfo.year} 年 {copiedPasteInfo.month} 月貼上區塊！（
+                      {copiedPasteInfo.reportedFellowships} 團、共{' '}
+                      <span className="font-num">{copiedPasteInfo.filledCells}</span> 格資料）
+                    </div>
+                    <div className="mt-1 text-[11px]">
+                      1. 打開你的教會總表 Excel，切到「<strong>團契</strong>」分頁
+                      <br />
+                      2. 點選{' '}
+                      <span className="font-num font-extrabold px-1.5 py-0.5 rounded bg-white border border-[#B6DDD0]">
+                        {copiedPasteInfo.startCell}
+                      </span>{' '}
+                      格子，直接按 <strong>Ctrl+V</strong>（Mac 按 <strong>Cmd+V</strong>）即可精準填入{' '}
+                      <span className="font-num">
+                        {copiedPasteInfo.startCell}:{copiedPasteInfo.endCell}
+                      </span>
+                      ，完全不影響月均及總人數公式。
+                    </div>
+                  </div>
+                )}
+            </div>
+
+            {exportError && (
+              <p className="text-xs font-semibold text-rose-600">{exportError}</p>
+            )}
+
+            {/* 保留純文字 CSV 備用選項 */}
+            <div className="flex flex-wrap items-center justify-between gap-2 pt-1 border-t border-[#F0ECE4]">
+              <span className="text-[11px] text-[#7D8E8B]">如需純文字 CSV 備份：</span>
+              <div className="flex flex-wrap gap-1.5">
+                {[2024, 2025, 2026, 2027].map((y) => (
+                  <button
+                    key={y}
+                    type="button"
+                    disabled={Boolean(exportingKey)}
+                    onClick={() => handleDownloadCsv(y)}
+                    className="px-2.5 py-1 rounded-lg bg-[#F4F1EA] hover:bg-[#EAE5DC] text-[#5C6E6B] font-bold text-[11px] font-num transition"
+                  >
+                    {y} CSV
+                  </button>
+                ))}
+              </div>
             </div>
           </div>
 

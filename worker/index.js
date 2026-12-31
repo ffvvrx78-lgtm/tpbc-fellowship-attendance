@@ -15,6 +15,10 @@ import {
   fetchAndParseSheetMonth,
   computeSyncDiff,
 } from '../shared/sheetSync.mjs';
+import {
+  buildFellowshipWorkbookXlsx,
+  buildSingleMonthPasteTsv,
+} from '../shared/fellowshipXlsx.mjs';
 
 const ZONES = ['樂齡', '婦女', '成青', '少年'];
 const PASSCODE_SALT = 'tpbc-fellowship-2026-salt';
@@ -1414,6 +1418,92 @@ export default {
             'Cache-Control': 'no-store',
           },
         });
+      }
+
+      // 17. GET /api/admin/export-xlsx（原生「團契」分頁排版 Excel .xlsx，支援全年或指定單月）
+      if (method === 'GET' && pathname === '/api/admin/export-xlsx') {
+        const denied = await requireAdmin(request, env);
+        if (denied) return denied;
+        const rawYear = Number(searchParams.get('year')) || getHongKongToday().year;
+        const year = rawYear >= 2020 && rawYear <= 2035 ? rawYear : getHongKongToday().year;
+        const monthParam = searchParams.get('month');
+        const month =
+          monthParam !== null && monthParam !== ''
+            ? Number(monthParam)
+            : null;
+        if (month !== null && (!Number.isInteger(month) || month < 1 || month > 12)) {
+          return jsonResponse({ error: '月份參數無效（須為 1 至 12）' }, 400);
+        }
+
+        const [fRes, recRes] = await Promise.all([
+          env.DB
+            .prepare('SELECT id, name, zone, sort_order, is_active FROM fellowships ORDER BY sort_order ASC')
+            .all(),
+          month !== null
+            ? env.DB
+                .prepare(
+                  'SELECT fellowship_id, month, week, count, status, note FROM attendance_records WHERE year = ? AND month = ?'
+                )
+                .bind(year, month)
+                .all()
+            : env.DB
+                .prepare(
+                  'SELECT fellowship_id, month, week, count, status, note FROM attendance_records WHERE year = ?'
+                )
+                .bind(year)
+                .all(),
+        ]);
+
+        const xlsxBytes = buildFellowshipWorkbookXlsx({
+          year,
+          month,
+          fellowships: fRes.results || [],
+          records: recRes.results || [],
+        });
+
+        const suffix = month !== null ? `_${String(month).padStart(2, '0')}` : '';
+        return new Response(xlsxBytes, {
+          status: 200,
+          headers: {
+            'Content-Type':
+              'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+            'Content-Disposition': `attachment; filename="TPBC_Fellowship_${year}${suffix}.xlsx"`,
+            'Cache-Control': 'no-store',
+          },
+        });
+      }
+
+      // 18. GET /api/admin/export-month-tsv（單月 37×5 精準貼上區塊，直接貼入教會主檔「團契」頁）
+      if (method === 'GET' && pathname === '/api/admin/export-month-tsv') {
+        const denied = await requireAdmin(request, env);
+        if (denied) return denied;
+        const hk = getHongKongToday();
+        const rawYear = Number(searchParams.get('year')) || hk.year;
+        const year = rawYear >= 2020 && rawYear <= 2035 ? rawYear : hk.year;
+        const month = Number(searchParams.get('month')) || hk.month;
+        if (!Number.isInteger(month) || month < 1 || month > 12) {
+          return jsonResponse({ error: '月份參數無效（須為 1 至 12）' }, 400);
+        }
+
+        const [fRes, recRes] = await Promise.all([
+          env.DB
+            .prepare('SELECT id, name, zone, sort_order, is_active FROM fellowships ORDER BY sort_order ASC')
+            .all(),
+          env.DB
+            .prepare(
+              'SELECT fellowship_id, month, week, count, status, note FROM attendance_records WHERE year = ? AND month = ?'
+            )
+            .bind(year, month)
+            .all(),
+        ]);
+
+        const result = buildSingleMonthPasteTsv({
+          year,
+          month,
+          fellowships: fRes.results || [],
+          records: recRes.results || [],
+        });
+        return jsonResponse({ ok: true, ...result });
       }
 
       return jsonResponse({ error: '找不到指定的 API 路徑' }, 404);

@@ -11,6 +11,10 @@ import {
   parseLockOverrides,
   evaluateMonthLock,
 } from '../shared/monthLock.mjs';
+import {
+  buildFellowshipWorkbookXlsx,
+  buildSingleMonthPasteTsv,
+} from '../shared/fellowshipXlsx.mjs';
 
 const ZONES = ['樂齡', '婦女', '成青', '少年'];
 const OVERRIDES_KEY = 'tpbc_pages_overrides_v1';
@@ -980,5 +984,60 @@ export const localEngine = {
     a.click();
     a.remove();
     URL.revokeObjectURL(url);
+  },
+
+  async downloadAdminXlsx(year, month = null) {
+    checkAdminAuth();
+    const y = Number(year) || getHongKongToday().year;
+    const m = month !== null && month !== undefined && month !== '' ? Number(month) : null;
+    const map = getAllRecordsMap();
+    const records = [];
+    for (const rec of map.values()) {
+      if (rec.year !== y) continue;
+      if (m !== null && rec.month !== m) continue;
+      records.push(rec);
+    }
+
+    const xlsxBytes = buildFellowshipWorkbookXlsx({
+      year: y,
+      month: m,
+      fellowships: FELLOWSHIPS,
+      records,
+    });
+    const blob = new Blob([xlsxBytes], {
+      type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+    });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download =
+      m !== null
+        ? `大埔浸信會_團契人數_${y}年${m}月.xlsx`
+        : `大埔浸信會_團契人數_${y}.xlsx`;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    URL.revokeObjectURL(url);
+  },
+
+  async getAdminMonthPasteTsv(year, month) {
+    checkAdminAuth();
+    const hk = getHongKongToday();
+    const y = Number(year) || hk.year;
+    const m = Number(month) || hk.month;
+    const map = getAllRecordsMap();
+    const records = [];
+    for (const rec of map.values()) {
+      if (rec.year === y && rec.month === m) records.push(rec);
+    }
+    return {
+      ok: true,
+      ...buildSingleMonthPasteTsv({
+        year: y,
+        month: m,
+        fellowships: FELLOWSHIPS,
+        records,
+      }),
+    };
   },
 };

@@ -149,6 +149,43 @@ const serverApi = {
     a.remove();
     URL.revokeObjectURL(url);
   },
+
+  downloadAdminXlsx: async (year, month = null) => {
+    const params = new URLSearchParams({ year: String(year) });
+    if (month !== null && month !== undefined && month !== '') {
+      params.set('month', String(month));
+    }
+    const res = await fetch(`/api/admin/export-xlsx?${params.toString()}`, {
+      headers: adminHeaders(),
+    });
+    if (!res.ok) {
+      let msg = '匯出 Excel 失敗，請確認管理員權限';
+      try {
+        const data = await res.json();
+        if (data.error) msg = data.error;
+      } catch {
+        // ignore
+      }
+      throw new Error(msg);
+    }
+    const blob = await res.blob();
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download =
+      month !== null && month !== undefined && month !== ''
+        ? `大埔浸信會_團契人數_${year}年${month}月.xlsx`
+        : `大埔浸信會_團契人數_${year}.xlsx`;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    URL.revokeObjectURL(url);
+  },
+
+  getAdminMonthPasteTsv: (year, month) =>
+    request(`/api/admin/export-month-tsv?year=${encodeURIComponent(year)}&month=${encodeURIComponent(month)}`, {
+      headers: adminHeaders(),
+    }),
 };
 
 export const api = IS_STATIC_DEMO ? localEngine : serverApi;
