@@ -981,7 +981,34 @@ export default {
     const method = request.method.toUpperCase();
 
     if (!pathname.startsWith('/api/')) {
-      if (env.ASSETS) return env.ASSETS.fetch(request);
+      if (env.ASSETS) {
+        const lowerPath = pathname.replace(/\/+$/, '').toLowerCase();
+        if (lowerPath === '/prayer' || lowerPath.startsWith('/prayer/')) {
+          // 伺服器端即時改寫 /prayer 的 <title> 與 Open Graph 標籤，讓 WhatsApp 等即時通訊預覽正確顯示「祈禱會出席人數統計」
+          const assetRes = await env.ASSETS.fetch(new Request(new URL('/index.html', request.url)));
+          const html = await assetRes.text();
+          const prayerHtml = html
+            .replace(/<title>[\s\S]*?<\/title>/i, '<title>大埔浸信會 · 祈禱會出席人數統計</title>')
+            .replace(
+              /(<meta[^>]+property="og:title"[^>]+content=")[^"]*(")/gi,
+              '$1大埔浸信會 · 祈禱會出席人數統計$2'
+            )
+            .replace(
+              /(<meta[^>]+(?:name="description"|property="og:description")[^>]+content=")[^"]*(")/gi,
+              '$1教牧專用祈禱會出席人數快速填報與歷年統計（每週週三起計）$2'
+            );
+          const headers = new Headers(assetRes.headers);
+          headers.set('Content-Type', 'text/html; charset=utf-8');
+          headers.set('Cache-Control', 'no-cache');
+          headers.delete('Content-Length');
+          headers.delete('ETag');
+          return new Response(method === 'HEAD' ? null : prayerHtml, {
+            status: 200,
+            headers,
+          });
+        }
+        return env.ASSETS.fetch(request);
+      }
       return new Response('Not Found', { status: 404 });
     }
 

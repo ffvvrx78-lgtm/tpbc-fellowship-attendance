@@ -10,7 +10,7 @@ export default defineConfig({
     placement: { mode: 'smart' },
     assets: {
       notFoundHandling: 'single-page-application',
-      runWorkerFirst: ['/api/*'],
+      runWorkerFirst: ['/api/*', '/prayer', '/prayer/*', '/Prayer', '/Prayer/*', '/PRAYER', '/PRAYER/*'],
     },
     observability: {
       enabled: true,

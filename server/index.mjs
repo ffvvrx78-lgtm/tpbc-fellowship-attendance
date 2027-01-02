@@ -888,7 +888,24 @@ if (fs.existsSync(DIST_DIR)) {
     if (req.path.startsWith('/api/')) {
       return res.status(404).json({ error: 'API 路徑不存在' });
     }
-    res.sendFile(path.join(DIST_DIR, 'index.html'));
+    const indexPath = path.join(DIST_DIR, 'index.html');
+    const lowerPath = req.path.replace(/\/+$/, '').toLowerCase();
+    if (lowerPath === '/prayer' || lowerPath.startsWith('/prayer/')) {
+      const html = fs
+        .readFileSync(indexPath, 'utf8')
+        .replace(/<title>[\s\S]*?<\/title>/i, '<title>大埔浸信會 · 祈禱會出席人數統計</title>')
+        .replace(
+          /(<meta[^>]+property="og:title"[^>]+content=")[^"]*(")/gi,
+          '$1大埔浸信會 · 祈禱會出席人數統計$2'
+        )
+        .replace(
+          /(<meta[^>]+(?:name="description"|property="og:description")[^>]+content=")[^"]*(")/gi,
+          '$1教牧專用祈禱會出席人數快速填報與歷年統計（每週週三起計）$2'
+        );
+      res.setHeader('Content-Type', 'text/html; charset=utf-8');
+      return res.send(html);
+    }
+    res.sendFile(indexPath);
   });
 }
 
