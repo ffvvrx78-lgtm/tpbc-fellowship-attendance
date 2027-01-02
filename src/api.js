@@ -186,6 +186,86 @@ const serverApi = {
     request(`/api/admin/export-month-tsv?year=${encodeURIComponent(year)}&month=${encodeURIComponent(month)}`, {
       headers: adminHeaders(),
     }),
+
+  // 祈禱會 API（教牧專屬 /prayer + 管理員統一檢視）
+  getPrayerMonth: (year, month) => {
+    const params = new URLSearchParams();
+    if (year) params.set('year', String(year));
+    if (month) params.set('month', String(month));
+    const q = params.toString();
+    return request(`/api/prayer/month${q ? `?${q}` : ''}`);
+  },
+
+  submitPrayerAttendance: (payload) =>
+    request('/api/prayer/attendance', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+
+  getPrayerStats: (year = null) => {
+    const q = year ? `?year=${encodeURIComponent(year)}` : '';
+    return request(`/api/prayer/stats${q}`);
+  },
+
+  downloadAdminPrayerXlsx: async (year) => {
+    const res = await fetch(`/api/admin/prayer/export-xlsx?year=${encodeURIComponent(year)}`, {
+      headers: adminHeaders(),
+    });
+    if (!res.ok) {
+      let msg = '匯出祈禱會 Excel 失敗，請確認管理員權限';
+      try {
+        const data = await res.json();
+        if (data.error) msg = data.error;
+      } catch {
+        // ignore
+      }
+      throw new Error(msg);
+    }
+    const blob = await res.blob();
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `大埔浸信會_祈禱會人數_${year}.xlsx`;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    URL.revokeObjectURL(url);
+  },
+
+  downloadAdminPrayerCsv: async (year) => {
+    const res = await fetch(`/api/admin/prayer/export-csv?year=${encodeURIComponent(year)}`, {
+      headers: adminHeaders(),
+    });
+    if (!res.ok) throw new Error('匯出祈禱會 CSV 失敗，請確認管理員權限');
+    const blob = await res.blob();
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `大埔浸信會_祈禱會人數_${year}.csv`;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    URL.revokeObjectURL(url);
+  },
+
+  adminGetPrayerSheetTabs: (url = '') =>
+    request(`/api/admin/prayer/sheet-sync/tabs${url ? `?url=${encodeURIComponent(url)}` : ''}`, {
+      headers: adminHeaders(),
+    }),
+
+  adminPreviewPrayerSheetSync: (payload) =>
+    request('/api/admin/prayer/sheet-sync/preview', {
+      method: 'POST',
+      headers: adminHeaders(),
+      body: JSON.stringify(payload),
+    }),
+
+  adminApplyPrayerSheetSync: (payload) =>
+    request('/api/admin/prayer/sheet-sync/apply', {
+      method: 'POST',
+      headers: adminHeaders(),
+      body: JSON.stringify(payload),
+    }),
 };
 
 export const api = IS_STATIC_DEMO ? localEngine : serverApi;

@@ -22,10 +22,13 @@ import {
   Settings,
   FileSpreadsheet,
   Crown,
+  Users,
+  HeartHandshake,
 } from 'lucide-react';
 import { api, getStoredAdminToken, setStoredAdminToken } from '../api.js';
 import ResponsiveChart from './ResponsiveChart.jsx';
 import SheetSyncPanel from './SheetSyncPanel.jsx';
+import AdminPrayerPanel from './AdminPrayerPanel.jsx';
 import { getHongKongToday, parseStrictCount } from '../../shared/monthLock.mjs';
 import { getMonthPasteStartCell, colIndexToLetter } from '../../shared/fellowshipXlsx.mjs';
 
@@ -53,7 +56,9 @@ export default function AdminPanel({ onClose, onDataChanged }) {
   const [loginError, setLoginError] = useState('');
   const [loggingIn, setLoggingIn] = useState(false);
 
-  // 管理員分頁：insights | matrix | board | sync | settings
+  // 管理員頂層模組：fellowship（團契）| prayer（祈禱會）
+  const [adminModule, setAdminModule] = useState('fellowship');
+  // 團契管理員分頁：insights | matrix | board | sync | settings
   const [tab, setTab] = useState('insights');
   const [mode, setMode] = useState('yoy_25_26');
   const [zone, setZone] = useState('all');
@@ -592,8 +597,40 @@ export default function AdminPanel({ onClose, onDataChanged }) {
         </button>
       </div>
 
-      {/* 管理員五個子頁籤 */}
-      <div className="flex flex-wrap gap-1.5">
+      {/* 管理員頂層模組切換：團契統計 ／ 祈禱會統計 */}
+      <div className="bg-white rounded-2xl p-1.5 border border-[#E8E3D9] shadow-2xs grid grid-cols-2 gap-1.5">
+        <button
+          type="button"
+          onClick={() => setAdminModule('fellowship')}
+          className={`py-2.5 px-3 rounded-xl text-xs sm:text-sm font-extrabold flex items-center justify-center gap-2 transition ${
+            adminModule === 'fellowship'
+              ? 'bg-[#1F6E5C] text-white shadow-xs'
+              : 'text-[#5A6D6A] hover:bg-[#F4F1EA] hover:text-[#1E2B2A]'
+          }`}
+        >
+          <Users className="w-4 h-4 shrink-0" />
+          <span>團契出席統計</span>
+        </button>
+        <button
+          type="button"
+          onClick={() => setAdminModule('prayer')}
+          className={`py-2.5 px-3 rounded-xl text-xs sm:text-sm font-extrabold flex items-center justify-center gap-2 transition ${
+            adminModule === 'prayer'
+              ? 'bg-[#1F3A52] text-white shadow-xs'
+              : 'text-[#5A6D6A] hover:bg-[#F4F1EA] hover:text-[#1E2B2A]'
+          }`}
+        >
+          <HeartHandshake className="w-4 h-4 shrink-0" />
+          <span>祈禱會出席統計</span>
+        </button>
+      </div>
+
+      {adminModule === 'prayer' ? (
+        <AdminPrayerPanel />
+      ) : (
+        <>
+          {/* 管理員五個子頁籤 */}
+          <div className="flex flex-wrap gap-1.5">
         {[
           { id: 'insights', label: '增長 / 縮減分析', icon: BarChart3 },
           { id: 'matrix', label: '全體團契矩陣', icon: Table2 },
@@ -1606,6 +1643,8 @@ export default function AdminPanel({ onClose, onDataChanged }) {
           </div>,
           document.body
         )}
+        </>
+      )}
     </div>
   );
 }

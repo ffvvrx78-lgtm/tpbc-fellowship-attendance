@@ -15,9 +15,24 @@ import {
   buildFellowshipWorkbookXlsx,
   buildSingleMonthPasteTsv,
 } from '../shared/fellowshipXlsx.mjs';
+import {
+  PRAYER_BLESSING_VERSES,
+  buildPrayerSeedRows,
+} from '../data/historical-prayer.mjs';
+import {
+  PRAYER_SESSION_KEYS,
+  getCurrentPrayerYearMonthWeek,
+  computePrayerMonthState,
+  computePrayerStats,
+} from '../shared/prayerCalendar.mjs';
+import {
+  buildPrayerWorkbookXlsx,
+  buildPrayerCsv,
+} from '../shared/prayerXlsx.mjs';
 
 const ZONES = ['樂齡', '婦女', '成青', '少年'];
 const OVERRIDES_KEY = 'tpbc_pages_overrides_v1';
+const PRAYER_OVERRIDES_KEY = 'tpbc_pages_prayer_overrides_v1';
 const LOCK_OVERRIDES_KEY = 'tpbc_pages_lock_overrides_v1';
 const PASSCODE_KEY = 'tpbc_pages_admin_passcode_v1';
 const SUPER_PASSCODE_KEY = 'tpbc_pages_super_admin_passcode_v1';
@@ -1109,4 +1124,180 @@ export const localEngine = {
       }),
     };
   },
+
+  // ==================== 祈禱會本地離線引擎 ====================
+
+  async getPrayerMonth(year, month) {
+    const cur = getCurrentPrayerYearMonthWeek();
+    const y = Number(year) || cur.year;
+    const m = Number(month) || cur.month;
+    const map = getAllPrayerRecordsMap();
+    const rows = [];
+    for (const r of map.values()) {
+      if (r.year === y && r.month === m) rows.push(r);
+    }
+    return {
+      ...computePrayerMonthState(y, m, rows),
+      currentTarget: {
+        year: cur.year,
+        month: cur.month,
+        week: cur.week,
+        wedLabel: cur.weekInfo?.wedLabel || '',
+      },
+    };
+  },
+
+  async submitPrayerAttendance(payload) {
+    const { sessionKey, year, month, week, count, status = 'normal', note = '' } = payload || {};
+    const y = Number(year);
+    const m = Number(month);
+    const w = Number(week);
+    if (!PRAYER_SESSION_KEYS.includes(sessionKey)) {
+      throw new Error('請選擇正確的祈禱會場次');
+    }
+    if (!Number.isInteger(y) || y < 2020 || y > 2035 || !Number.isInteger(m) || m < 1 || m > 12 || !Number.isInteger(w) || w < 1 || w > 5) {
+      throw new Error('請選擇正確的年月與週次（第 1–5 週）');
+    }
+    if (!['normal', 'suspended', 'special', 'clear'].includes(status)) {
+      throw new Error('無效的聚會狀態');
+    }
+
+    const allMap = getAllPrayerRecordsMap();
+    const key = `${sessionKey}-${y}-${m}-${w}`;
+    const existed = allMap.has(key);
+    const overrides = readPrayerOverrides();
+
+    if (status === 'clear') {
+      overrides[key] = null;
+    } else {
+      let parsedCount = null;
+      if (status === 'normal') {
+        parsedCount = parseStrictCount(count);
+        if (parsedCount === null) {
+          throw new Error('請輸入有效的出席人數（0 至 2000 之間的整數）');
+        }
+      }
+      overrides[key] = {
+        session_key: sessionKey,
+        year: y,
+        month: m,
+        week: w,
+        count: parsedCount,
+        status,
+        note: String(note || '').trim().slice(0, 80),
+        updated_at: new Date().toISOString().replace('T', ' ').slice(0, 19),
+      };
+    }
+    writePrayerOverrides(overrides);
+
+    const updatedMap = getAllPrayerRecordsMap();
+    const rows = [];
+    for (const r of updatedMap.values()) {
+      if (r.year === y && r.month === m) rows.push(r);
+    }
+    const verse = PRAYER_BLESSING_VERSES[Math.floor(Math.random() * PRAYER_BLESSING_VERSES.length)];
+    return {
+      ok: true,
+      cleared: status === 'clear',
+      isUpdate: existed,
+      message: status === 'clear' ? '已清除該週紀錄' : '報數成功，願主祝福你',
+      verse,
+      monthState: computePrayerMonthState(y, m, rows),
+    };
+  },
+
+  async getPrayerStats(year = null) {
+    const map = getAllPrayerRecordsMap();
+    return computePrayerStats(Array.from(map.values()), year);
+  },
+
+  async downloadAdminPrayerXlsx(year) {
+    checkAdminAuth();
+    const y = Number(year) || getHongKongToday().year;
+    const map = getAllPrayerRecordsMap();
+    const rows = Array.from(map.values()).filter((r) => r.year === y);
+    const xlsxBytes = buildPrayerWorkbookXlsx({ year: y, records: rows });
+    const blob = new Blob([xlsxBytes], {
+      type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+    });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `大埔浸信會_祈禱會人數_${y}.xlsx`;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    URL.revokeObjectURL(url);
+  },
+
+  async downloadAdminPrayerCsv(year) {
+    checkAdminAuth();
+    const y = Number(year) || getHongKongToday().year;
+    const map = getAllPrayerRecordsMap();
+    const rows = Array.from(map.values()).filter((r) => r.year === y);
+    const csv = buildPrayerCsv({ year: y, records: rows });
+    const blob = new Blob([csv], { type: 'text/csv;charset=utf-8' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `大埔浸信會_祈禱會人數_${y}.csv`;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    URL.revokeObjectURL(url);
+  },
+
+  async adminGetPrayerSheetTabs() {
+    checkAdminAuth();
+    throw new Error('線上 Google 試算表同步需要雲端後端支援，請使用 Cloudflare 雲端正式版網址操作。');
+  },
+
+  async adminPreviewPrayerSheetSync() {
+    checkAdminAuth();
+    throw new Error('線上 Google 試算表同步需要雲端後端支援，請使用 Cloudflare 雲端正式版網址操作。');
+  },
+
+  async adminApplyPrayerSheetSync() {
+    checkAdminAuth();
+    throw new Error('線上 Google 試算表同步需要雲端後端支援，請使用 Cloudflare 雲端正式版網址操作。');
+  },
 };
+
+let BASE_PRAYER_MAP = null;
+
+function getBasePrayerRecordsMap() {
+  if (BASE_PRAYER_MAP) return BASE_PRAYER_MAP;
+  const map = new Map();
+  for (const r of buildPrayerSeedRows()) {
+    map.set(`${r.session_key}-${r.year}-${r.month}-${r.week}`, r);
+  }
+  BASE_PRAYER_MAP = map;
+  return map;
+}
+
+function readPrayerOverrides() {
+  try {
+    const raw = localStorage.getItem(PRAYER_OVERRIDES_KEY);
+    return raw ? JSON.parse(raw) : {};
+  } catch {
+    return {};
+  }
+}
+
+function writePrayerOverrides(obj) {
+  try {
+    localStorage.setItem(PRAYER_OVERRIDES_KEY, JSON.stringify(obj));
+  } catch {
+    // ignore
+  }
+}
+
+function getAllPrayerRecordsMap() {
+  const map = new Map(getBasePrayerRecordsMap());
+  const overrides = readPrayerOverrides();
+  for (const [k, val] of Object.entries(overrides)) {
+    if (val === null) map.delete(k);
+    else if (val) map.set(k, val);
+  }
+  return map;
+}

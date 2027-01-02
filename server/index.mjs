@@ -27,6 +27,22 @@ import {
 } from './analytics.mjs';
 import { seedDatabase } from '../scripts/seed-db.mjs';
 import { BLESSING_VERSES } from '../data/historical-fellowships.mjs';
+import { PRAYER_BLESSING_VERSES } from '../data/historical-prayer.mjs';
+import {
+  PRAYER_SESSION_KEYS,
+  getCurrentPrayerYearMonthWeek,
+  computePrayerMonthState,
+  computePrayerStats,
+} from '../shared/prayerCalendar.mjs';
+import {
+  DEFAULT_PRAYER_SHEET_URL,
+  PRAYER_SHEET_URL_SETTINGS_KEY,
+  buildPrayerWorkbookXlsx,
+  buildPrayerCsv,
+  fetchPrayerSheetTabs,
+  fetchAndParsePrayerSheetYear,
+  computePrayerSyncDiff,
+} from '../shared/prayerXlsx.mjs';
 import {
   DEFAULT_SHEET_URL,
   SHEET_URL_SETTINGS_KEY,
@@ -584,6 +600,232 @@ app.get('/api/admin/export-month-tsv', requireAdmin, (req, res) => {
 
   const result = buildSingleMonthPasteTsv({ year, month, fellowships, records });
   res.json({ ok: true, ...result });
+});
+
+// ==================== 祈禱會 API（本地 Express 版） ====================
+
+app.get('/api/prayer/month', (req, res) => {
+  const cur = getCurrentPrayerYearMonthWeek();
+  const year = Number(req.query.year) || cur.year;
+  const month = Number(req.query.month) || cur.month;
+  if (!Number.isInteger(year) || year < 2020 || year > 2035 || !Number.isInteger(month) || month < 1 || month > 12) {
+    return res.status(400).json({ error: '祈禱會年月參數格式不正確' });
+  }
+  const records = db
+    .prepare('SELECT session_key, year, month, week, count, status, note, updated_at FROM prayer_records WHERE year = ? AND month = ?')
+    .all(year, month);
+  const state = computePrayerMonthState(year, month, records);
+  res.json({
+    ...state,
+    currentTarget: {
+      year: cur.year,
+      month: cur.month,
+      week: cur.week,
+      wedLabel: cur.weekInfo?.wedLabel || '',
+    },
+  });
+});
+
+app.post('/api/prayer/attendance', (req, res) => {
+  const { sessionKey, year, month, week, count, status = 'normal', note = '' } = req.body || {};
+  const y = Number(year);
+  const m = Number(month);
+  const w = Number(week);
+  if (!PRAYER_SESSION_KEYS.includes(sessionKey)) {
+    return res.status(400).json({ error: '請選擇正確的祈禱會場次' });
+  }
+  if (!Number.isInteger(y) || y < 2020 || y > 2035 || !Number.isInteger(m) || m < 1 || m > 12 || !Number.isInteger(w) || w < 1 || w > 5) {
+    return res.status(400).json({ error: '請選擇正確的年月與週次（第 1–5 週）' });
+  }
+  if (!['normal', 'suspended', 'special', 'clear'].includes(status)) {
+    return res.status(400).json({ error: '無效的聚會狀態' });
+  }
+
+  const existing = db
+    .prepare('SELECT id FROM prayer_records WHERE session_key = ? AND year = ? AND month = ? AND week = ?')
+    .get(sessionKey, y, m, w);
+
+  if (status === 'clear') {
+    db.prepare('DELETE FROM prayer_records WHERE session_key = ? AND year = ? AND month = ? AND week = ?').run(
+      sessionKey,
+      y,
+      m,
+      w
+    );
+  } else {
+    let parsedCount = null;
+    if (status === 'normal') {
+      parsedCount = parseStrictCount(count);
+      if (parsedCount === null) {
+        return res.status(400).json({ error: '請輸入有效的出席人數（0 至 2000 之間的整數）' });
+      }
+    }
+    const cleanNote = String(note || '').trim().slice(0, 80);
+    db.prepare(
+      `INSERT INTO prayer_records (session_key, year, month, week, count, status, note, source)
+       VALUES (?, ?, ?, ?, ?, ?, ?, 'web')
+       ON CONFLICT(session_key, year, month, week) DO UPDATE SET
+         count = excluded.count,
+         status = excluded.status,
+         note = excluded.note,
+         source = 'web',
+         updated_at = CURRENT_TIMESTAMP`
+    ).run(sessionKey, y, m, w, parsedCount, status, cleanNote);
+  }
+
+  const records = db
+    .prepare('SELECT session_key, year, month, week, count, status, note, updated_at FROM prayer_records WHERE year = ? AND month = ?')
+    .all(y, m);
+  const monthState = computePrayerMonthState(y, m, records);
+  const verse = PRAYER_BLESSING_VERSES[Math.floor(Math.random() * PRAYER_BLESSING_VERSES.length)];
+
+  res.json({
+    ok: true,
+    cleared: status === 'clear',
+    isUpdate: Boolean(existing),
+    message: status === 'clear' ? '已清除該週紀錄' : '報數成功，願主祝福你',
+    verse,
+    monthState,
+  });
+});
+
+app.get('/api/prayer/stats', (req, res) => {
+  const requestedYear = req.query.year ? Number(req.query.year) : null;
+  const records = db
+    .prepare('SELECT session_key, year, month, week, count, status, note, updated_at FROM prayer_records')
+    .all();
+  res.json(computePrayerStats(records, requestedYear));
+});
+
+app.get('/api/admin/prayer/export-xlsx', requireAdmin, (req, res) => {
+  const hk = getHongKongToday();
+  const rawYear = Number(req.query.year) || hk.year;
+  const year = rawYear >= 2020 && rawYear <= 2035 ? rawYear : hk.year;
+  const records = db
+    .prepare('SELECT session_key, month, week, count, status, note FROM prayer_records WHERE year = ?')
+    .all(year);
+  const xlsxBytes = buildPrayerWorkbookXlsx({ year, records });
+  res.setHeader('Content-Type', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
+  res.setHeader('Content-Disposition', `attachment; filename="TPBC_Prayer_${year}.xlsx"`);
+  res.send(Buffer.from(xlsxBytes));
+});
+
+app.get('/api/admin/prayer/export-csv', requireAdmin, (req, res) => {
+  const hk = getHongKongToday();
+  const rawYear = Number(req.query.year) || hk.year;
+  const year = rawYear >= 2020 && rawYear <= 2035 ? rawYear : hk.year;
+  const records = db
+    .prepare('SELECT session_key, month, week, count, status, note FROM prayer_records WHERE year = ?')
+    .all(year);
+  const csv = buildPrayerCsv({ year, records });
+  res.setHeader('Content-Type', 'text/csv; charset=utf-8');
+  res.setHeader('Content-Disposition', `attachment; filename="TPBC_Prayer_${year}.csv"`);
+  res.send(csv);
+});
+
+app.get('/api/admin/prayer/sheet-sync/tabs', requireAdmin, async (req, res) => {
+  try {
+    const savedUrl = getSetting(PRAYER_SHEET_URL_SETTINGS_KEY) || DEFAULT_PRAYER_SHEET_URL;
+    const sheetUrl = String(req.query.url || '').trim() || savedUrl;
+    const result = await fetchPrayerSheetTabs(sheetUrl);
+    res.json({ ok: true, sheetUrl, defaultUrl: DEFAULT_PRAYER_SHEET_URL, ...result });
+  } catch (err) {
+    res.status(400).json({ error: err.message || '讀取線上祈禱會試算表失敗' });
+  }
+});
+
+app.post('/api/admin/prayer/sheet-sync/preview', requireAdmin, async (req, res) => {
+  try {
+    const body = req.body || {};
+    const savedUrl = getSetting(PRAYER_SHEET_URL_SETTINGS_KEY) || DEFAULT_PRAYER_SHEET_URL;
+    const sheetUrl = String(body.sheetUrl || savedUrl).trim();
+    const year = Number(body.year) || getHongKongToday().year;
+    const parsed = await fetchAndParsePrayerSheetYear({
+      sheetUrlOrId: sheetUrl,
+      gid: body.gid || null,
+      sheetName: body.sheetName || String(year),
+      year,
+    });
+    const existing = db
+      .prepare('SELECT session_key, month, week, count, status, note FROM prayer_records WHERE year = ?')
+      .all(year);
+    const diff = computePrayerSyncDiff(parsed.records, existing);
+    res.json({
+      ok: true,
+      sheetUrl,
+      year,
+      totalParsedCells: parsed.totalParsedCells,
+      summary: {
+        toInsertCount: diff.toInsert.length,
+        conflictCount: diff.conflicts.length,
+        unchangedCount: diff.unchanged.length,
+      },
+      toInsert: diff.toInsert,
+      conflicts: diff.conflicts,
+    });
+  } catch (err) {
+    res.status(400).json({ error: err.message || '解析祈禱會試算表失敗' });
+  }
+});
+
+app.post('/api/admin/prayer/sheet-sync/apply', requireAdmin, async (req, res) => {
+  try {
+    const body = req.body || {};
+    const mode = body.mode === 'overwrite' ? 'overwrite' : 'fill_empty';
+    const savedUrl = getSetting(PRAYER_SHEET_URL_SETTINGS_KEY) || DEFAULT_PRAYER_SHEET_URL;
+    const sheetUrl = String(body.sheetUrl || savedUrl).trim();
+    const year = Number(body.year) || getHongKongToday().year;
+    if (sheetUrl && sheetUrl !== savedUrl) {
+      setSetting(PRAYER_SHEET_URL_SETTINGS_KEY, sheetUrl);
+    }
+    const parsed = await fetchAndParsePrayerSheetYear({
+      sheetUrlOrId: sheetUrl,
+      gid: body.gid || null,
+      sheetName: body.sheetName || String(year),
+      year,
+    });
+    const existing = db
+      .prepare('SELECT session_key, month, week, count, status, note FROM prayer_records WHERE year = ?')
+      .all(year);
+    const diff = computePrayerSyncDiff(parsed.records, existing);
+    const toWrite = mode === 'overwrite' ? [...diff.toInsert, ...diff.conflicts] : diff.toInsert;
+
+    if (toWrite.length > 0) {
+      const stmt = db.prepare(
+        `INSERT INTO prayer_records (session_key, year, month, week, count, status, note, source)
+         VALUES (?, ?, ?, ?, ?, ?, ?, 'sheet_sync')
+         ON CONFLICT(session_key, year, month, week) DO UPDATE SET
+           count = excluded.count,
+           status = excluded.status,
+           note = excluded.note,
+           source = 'sheet_sync',
+           updated_at = CURRENT_TIMESTAMP`
+      );
+      db.exec('BEGIN;');
+      try {
+        for (const rec of toWrite) {
+          stmt.run(rec.sessionKey, rec.year, rec.month, rec.week, rec.count, rec.status, rec.note);
+        }
+        db.exec('COMMIT;');
+      } catch (err) {
+        db.exec('ROLLBACK;');
+        throw err;
+      }
+    }
+
+    res.json({
+      ok: true,
+      year,
+      mode,
+      insertedCount: diff.toInsert.length,
+      updatedCount: mode === 'overwrite' ? diff.conflicts.length : 0,
+      skippedConflictCount: mode === 'overwrite' ? 0 : diff.conflicts.length,
+      unchangedCount: diff.unchanged.length,
+      totalWritten: toWrite.length,
+    });
+  } catch (err) {
+    res.status(400).json({ error: err.message || '寫入祈禱會同步資料失敗' });
+  }
 });
 
 // 正式建置靜態檔服務（支援手機與電腦直接訪問同一埠口）

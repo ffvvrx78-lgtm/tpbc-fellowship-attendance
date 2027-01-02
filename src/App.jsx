@@ -10,10 +10,44 @@ import ReportWizard from './components/ReportWizard.jsx';
 import FellowshipCharts from './components/FellowshipCharts.jsx';
 import ChurchOverview from './components/ChurchOverview.jsx';
 import AdminPanel from './components/AdminPanel.jsx';
+import PrayerApp from './components/PrayerApp.jsx';
 
 const SAVED_FELLOWSHIP_KEY = 'tpbc_saved_fellowship_id';
 
+function detectPrayerRoute() {
+  if (typeof window === 'undefined') return false;
+  const cleanPath = window.location.pathname.replace(/\/+$/, '');
+  const hash = window.location.hash || '';
+  return cleanPath === '/prayer' || cleanPath.endsWith('/prayer') || hash.startsWith('#/prayer');
+}
+
 export default function App() {
+  const [isPrayerRoute, setIsPrayerRoute] = useState(detectPrayerRoute);
+
+  useEffect(() => {
+    const onRouteChange = () => setIsPrayerRoute(detectPrayerRoute());
+    window.addEventListener('popstate', onRouteChange);
+    window.addEventListener('hashchange', onRouteChange);
+    return () => {
+      window.removeEventListener('popstate', onRouteChange);
+      window.removeEventListener('hashchange', onRouteChange);
+    };
+  }, []);
+
+  useEffect(() => {
+    document.title = isPrayerRoute
+      ? '大埔浸信會 · 祈禱會出席人數統計'
+      : '大埔浸信會 · 團契出席人數統計';
+  }, [isPrayerRoute]);
+
+  if (isPrayerRoute) {
+    return <PrayerApp />;
+  }
+
+  return <FellowshipApp />;
+}
+
+function FellowshipApp() {
   const [activeTab, setActiveTab] = useState('report'); // 'report' | 'fellowship' | 'church' | 'admin'
   const [fellowships, setFellowships] = useState([]);
   const [selectedFellowship, setSelectedFellowship] = useState(null);

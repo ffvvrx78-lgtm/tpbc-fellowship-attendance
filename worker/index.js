@@ -1,4 +1,20 @@
 import { BLESSING_VERSES } from '../data/historical-fellowships.mjs';
+import { PRAYER_BLESSING_VERSES } from '../data/historical-prayer.mjs';
+import {
+  PRAYER_SESSION_KEYS,
+  getCurrentPrayerYearMonthWeek,
+  computePrayerMonthState,
+  computePrayerStats,
+} from '../shared/prayerCalendar.mjs';
+import {
+  DEFAULT_PRAYER_SHEET_URL,
+  PRAYER_SHEET_URL_SETTINGS_KEY,
+  buildPrayerWorkbookXlsx,
+  buildPrayerCsv,
+  fetchPrayerSheetTabs,
+  fetchAndParsePrayerSheetYear,
+  computePrayerSyncDiff,
+} from '../shared/prayerXlsx.mjs';
 import {
   MONTH_LOCK_SETTINGS_KEY,
   formatYearMonthKey,
@@ -1575,6 +1591,274 @@ export default {
           records: recRes.results || [],
         });
         return jsonResponse({ ok: true, ...result });
+      }
+
+      // ==================== 祈禱會 API（教牧專屬 /prayer + 管理員雙模組共用） ====================
+
+      // 19. GET /api/prayer/month（教牧與管理員查閱單月每週祈禱會表，含自動週三起計日期）
+      if (method === 'GET' && pathname === '/api/prayer/month') {
+        const cur = getCurrentPrayerYearMonthWeek();
+        const rawY = Number(searchParams.get('year')) || cur.year;
+        const rawM = Number(searchParams.get('month')) || cur.month;
+        if (!Number.isInteger(rawY) || rawY < 2020 || rawY > 2035 || !Number.isInteger(rawM) || rawM < 1 || rawM > 12) {
+          return jsonResponse({ error: '祈禱會年月參數格式不正確' }, 400);
+        }
+        const recRes = await env.DB.prepare(
+          'SELECT session_key, year, month, week, count, status, note, updated_at FROM prayer_records WHERE year = ? AND month = ?'
+        )
+          .bind(rawY, rawM)
+          .all();
+        const state = computePrayerMonthState(rawY, rawM, recRes.results || []);
+        return jsonResponse({
+          ...state,
+          currentTarget: {
+            year: cur.year,
+            month: cur.month,
+            week: cur.week,
+            wedLabel: cur.weekInfo?.wedLabel || '',
+          },
+        });
+      }
+
+      // 20. POST /api/prayer/attendance（教牧隨時報數與修改，不設次月 5 日鎖定）
+      if (method === 'POST' && pathname === '/api/prayer/attendance') {
+        const body = await request.json().catch(() => ({}));
+        const { sessionKey, year, month, week, count, status = 'normal', note = '' } = body;
+        const y = Number(year);
+        const m = Number(month);
+        const w = Number(week);
+
+        if (!PRAYER_SESSION_KEYS.includes(sessionKey)) {
+          return jsonResponse({ error: '請選擇正確的祈禱會場次' }, 400);
+        }
+        if (!Number.isInteger(y) || y < 2020 || y > 2035 || !Number.isInteger(m) || m < 1 || m > 12 || !Number.isInteger(w) || w < 1 || w > 5) {
+          return jsonResponse({ error: '請選擇正確的年月與週次（第 1–5 週）' }, 400);
+        }
+        if (!['normal', 'suspended', 'special', 'clear'].includes(status)) {
+          return jsonResponse({ error: '無效的聚會狀態' }, 400);
+        }
+
+        const existing = await env.DB.prepare(
+          'SELECT id FROM prayer_records WHERE session_key = ? AND year = ? AND month = ? AND week = ?'
+        )
+          .bind(sessionKey, y, m, w)
+          .first();
+
+        if (status === 'clear') {
+          await env.DB.prepare(
+            'DELETE FROM prayer_records WHERE session_key = ? AND year = ? AND month = ? AND week = ?'
+          )
+            .bind(sessionKey, y, m, w)
+            .run();
+        } else {
+          let parsedCount = null;
+          if (status === 'normal') {
+            parsedCount = parseStrictCount(count);
+            if (parsedCount === null) {
+              return jsonResponse({ error: '請輸入有效的出席人數（0 至 2000 之間的整數）' }, 400);
+            }
+          }
+          const cleanNote = String(note || '').trim().slice(0, 80);
+          await env.DB.prepare(
+            `INSERT INTO prayer_records (session_key, year, month, week, count, status, note, source)
+             VALUES (?, ?, ?, ?, ?, ?, ?, 'web')
+             ON CONFLICT(session_key, year, month, week) DO UPDATE SET
+               count = excluded.count,
+               status = excluded.status,
+               note = excluded.note,
+               source = 'web',
+               updated_at = CURRENT_TIMESTAMP`
+          )
+            .bind(sessionKey, y, m, w, parsedCount, status, cleanNote)
+            .run();
+        }
+
+        const recRes = await env.DB.prepare(
+          'SELECT session_key, year, month, week, count, status, note, updated_at FROM prayer_records WHERE year = ? AND month = ?'
+        )
+          .bind(y, m)
+          .all();
+        const monthState = computePrayerMonthState(y, m, recRes.results || []);
+        const verse = PRAYER_BLESSING_VERSES[Math.floor(Math.random() * PRAYER_BLESSING_VERSES.length)];
+
+        return jsonResponse({
+          ok: true,
+          cleared: status === 'clear',
+          isUpdate: Boolean(existing),
+          message: status === 'clear' ? '已清除該週紀錄' : '報數成功，願主祝福你',
+          verse,
+          monthState,
+        });
+      }
+
+      // 21. GET /api/prayer/stats（祈禱會三年與指定年度統計圖表）
+      if (method === 'GET' && pathname === '/api/prayer/stats') {
+        const requestedYear = searchParams.get('year') ? Number(searchParams.get('year')) : null;
+        const allRes = await env.DB.prepare(
+          'SELECT session_key, year, month, week, count, status, note, updated_at FROM prayer_records'
+        ).all();
+        return jsonResponse(computePrayerStats(allRes.results || [], requestedYear));
+      }
+
+      // 22. GET /api/admin/prayer/export-xlsx（管理員匯出祈禱會雙分頁 Excel .xlsx）
+      if (method === 'GET' && pathname === '/api/admin/prayer/export-xlsx') {
+        const denied = await requireAdmin(request, env);
+        if (denied) return denied;
+        const rawYear = Number(searchParams.get('year')) || getHongKongToday().year;
+        const year = rawYear >= 2020 && rawYear <= 2035 ? rawYear : getHongKongToday().year;
+        const recRes = await env.DB.prepare(
+          'SELECT session_key, month, week, count, status, note FROM prayer_records WHERE year = ?'
+        )
+          .bind(year)
+          .all();
+        const xlsxBytes = buildPrayerWorkbookXlsx({ year, records: recRes.results || [] });
+        return new Response(xlsxBytes, {
+          status: 200,
+          headers: {
+            'Content-Type': 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+            'Content-Disposition': `attachment; filename="TPBC_Prayer_${year}.xlsx"`,
+            'Cache-Control': 'no-store',
+          },
+        });
+      }
+
+      // 23. GET /api/admin/prayer/export-csv（管理員匯出祈禱會 CSV 備份）
+      if (method === 'GET' && pathname === '/api/admin/prayer/export-csv') {
+        const denied = await requireAdmin(request, env);
+        if (denied) return denied;
+        const rawYear = Number(searchParams.get('year')) || getHongKongToday().year;
+        const year = rawYear >= 2020 && rawYear <= 2035 ? rawYear : getHongKongToday().year;
+        const recRes = await env.DB.prepare(
+          'SELECT session_key, month, week, count, status, note FROM prayer_records WHERE year = ?'
+        )
+          .bind(year)
+          .all();
+        const csv = buildPrayerCsv({ year, records: recRes.results || [] });
+        return new Response(csv, {
+          status: 200,
+          headers: {
+            'Content-Type': 'text/csv; charset=utf-8',
+            'Content-Disposition': `attachment; filename="TPBC_Prayer_${year}.csv"`,
+            'Cache-Control': 'no-store',
+          },
+        });
+      }
+
+      // 24. GET /api/admin/prayer/sheet-sync/tabs（讀取線上祈禱會 Google 試算表年份分頁）
+      if (method === 'GET' && pathname === '/api/admin/prayer/sheet-sync/tabs') {
+        const denied = await requireAdmin(request, env);
+        if (denied) return denied;
+        try {
+          const savedUrl = (await getSetting(env.DB, PRAYER_SHEET_URL_SETTINGS_KEY)) || DEFAULT_PRAYER_SHEET_URL;
+          const sheetUrl = (searchParams.get('url') || '').trim() || savedUrl;
+          const result = await fetchPrayerSheetTabs(sheetUrl);
+          return jsonResponse({ ok: true, sheetUrl, defaultUrl: DEFAULT_PRAYER_SHEET_URL, ...result });
+        } catch (err) {
+          return jsonResponse({ error: err instanceof Error ? err.message : '讀取線上祈禱會試算表失敗' }, 400);
+        }
+      }
+
+      // 25. POST /api/admin/prayer/sheet-sync/preview（預覽線上祈禱會試算表差異）
+      if (method === 'POST' && pathname === '/api/admin/prayer/sheet-sync/preview') {
+        const denied = await requireAdmin(request, env);
+        if (denied) return denied;
+        try {
+          const body = await request.json().catch(() => ({}));
+          const savedUrl = (await getSetting(env.DB, PRAYER_SHEET_URL_SETTINGS_KEY)) || DEFAULT_PRAYER_SHEET_URL;
+          const sheetUrl = String(body.sheetUrl || savedUrl).trim();
+          const year = Number(body.year) || getHongKongToday().year;
+          const parsed = await fetchAndParsePrayerSheetYear({
+            sheetUrlOrId: sheetUrl,
+            gid: body.gid || null,
+            sheetName: body.sheetName || String(year),
+            year,
+          });
+          const existingRes = await env.DB.prepare(
+            'SELECT session_key, month, week, count, status, note FROM prayer_records WHERE year = ?'
+          )
+            .bind(year)
+            .all();
+          const diff = computePrayerSyncDiff(parsed.records, existingRes.results || []);
+          return jsonResponse({
+            ok: true,
+            sheetUrl,
+            year,
+            totalParsedCells: parsed.totalParsedCells,
+            summary: {
+              toInsertCount: diff.toInsert.length,
+              conflictCount: diff.conflicts.length,
+              unchangedCount: diff.unchanged.length,
+            },
+            toInsert: diff.toInsert,
+            conflicts: diff.conflicts,
+          });
+        } catch (err) {
+          return jsonResponse({ error: err instanceof Error ? err.message : '解析祈禱會試算表失敗' }, 400);
+        }
+      }
+
+      // 26. POST /api/admin/prayer/sheet-sync/apply（套用祈禱會試算表同步）
+      if (method === 'POST' && pathname === '/api/admin/prayer/sheet-sync/apply') {
+        const denied = await requireAdmin(request, env);
+        if (denied) return denied;
+        try {
+          const body = await request.json().catch(() => ({}));
+          const mode = body.mode === 'overwrite' ? 'overwrite' : 'fill_empty';
+          const savedUrl = (await getSetting(env.DB, PRAYER_SHEET_URL_SETTINGS_KEY)) || DEFAULT_PRAYER_SHEET_URL;
+          const sheetUrl = String(body.sheetUrl || savedUrl).trim();
+          const year = Number(body.year) || getHongKongToday().year;
+
+          if (sheetUrl && sheetUrl !== savedUrl) {
+            await setSetting(env.DB, PRAYER_SHEET_URL_SETTINGS_KEY, sheetUrl);
+          }
+
+          const parsed = await fetchAndParsePrayerSheetYear({
+            sheetUrlOrId: sheetUrl,
+            gid: body.gid || null,
+            sheetName: body.sheetName || String(year),
+            year,
+          });
+          const existingRes = await env.DB.prepare(
+            'SELECT session_key, month, week, count, status, note FROM prayer_records WHERE year = ?'
+          )
+            .bind(year)
+            .all();
+          const diff = computePrayerSyncDiff(parsed.records, existingRes.results || []);
+          const toWrite = mode === 'overwrite' ? [...diff.toInsert, ...diff.conflicts] : diff.toInsert;
+
+          if (toWrite.length > 0) {
+            const stmt = env.DB.prepare(
+              `INSERT INTO prayer_records (session_key, year, month, week, count, status, note, source)
+               VALUES (?, ?, ?, ?, ?, ?, ?, 'sheet_sync')
+               ON CONFLICT(session_key, year, month, week) DO UPDATE SET
+                 count = excluded.count,
+                 status = excluded.status,
+                 note = excluded.note,
+                 source = 'sheet_sync',
+                 updated_at = CURRENT_TIMESTAMP`
+            );
+            const batchStmts = toWrite.map((rec) =>
+              stmt.bind(rec.sessionKey, rec.year, rec.month, rec.week, rec.count, rec.status, rec.note)
+            );
+            const CHUNK = 50;
+            for (let i = 0; i < batchStmts.length; i += CHUNK) {
+              await env.DB.batch(batchStmts.slice(i, i + CHUNK));
+            }
+          }
+
+          return jsonResponse({
+            ok: true,
+            year,
+            mode,
+            insertedCount: diff.toInsert.length,
+            updatedCount: mode === 'overwrite' ? diff.conflicts.length : 0,
+            skippedConflictCount: mode === 'overwrite' ? 0 : diff.conflicts.length,
+            unchangedCount: diff.unchanged.length,
+            totalWritten: toWrite.length,
+          });
+        } catch (err) {
+          return jsonResponse({ error: err instanceof Error ? err.message : '寫入祈禱會同步資料失敗' }, 400);
+        }
       }
 
       return jsonResponse({ error: '找不到指定的 API 路徑' }, 404);

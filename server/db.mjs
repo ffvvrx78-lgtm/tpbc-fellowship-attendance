@@ -3,6 +3,7 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { buildPrayerSeedRows } from '../data/historical-prayer.mjs';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -60,7 +61,45 @@ export function getDb() {
       key TEXT PRIMARY KEY,
       value TEXT NOT NULL
     );
+
+    CREATE TABLE IF NOT EXISTS prayer_records (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      session_key TEXT NOT NULL,
+      year INTEGER NOT NULL,
+      month INTEGER NOT NULL,
+      week INTEGER NOT NULL,
+      count INTEGER,
+      status TEXT NOT NULL DEFAULT 'normal',
+      note TEXT NOT NULL DEFAULT '',
+      source TEXT NOT NULL DEFAULT 'web',
+      created_at TEXT DEFAULT CURRENT_TIMESTAMP,
+      updated_at TEXT DEFAULT CURRENT_TIMESTAMP,
+      UNIQUE(session_key, year, month, week)
+    );
+
+    CREATE INDEX IF NOT EXISTS idx_prayer_ym
+      ON prayer_records(year, month);
   `);
+
+  // 若尚未匯入祈禱會三年歷史數據，自動初始化寫入
+  const existingPrayer = db.prepare('SELECT COUNT(*) AS cnt FROM prayer_records').get().cnt;
+  if (existingPrayer === 0) {
+    const seedRows = buildPrayerSeedRows();
+    const stmt = db.prepare(
+      `INSERT OR IGNORE INTO prayer_records (session_key, year, month, week, count, status, note, source)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?)`
+    );
+    db.exec('BEGIN;');
+    try {
+      for (const r of seedRows) {
+        stmt.run(r.session_key, r.year, r.month, r.week, r.count, r.status, r.note, r.source);
+      }
+      db.exec('COMMIT;');
+    } catch (err) {
+      db.exec('ROLLBACK;');
+      throw err;
+    }
+  }
 
   // 初始化預設設定（一般管理員預設：tpbc2026；總管理員預設：tpbc@2026，均可透過環境變數覆蓋）
   const defaultPasscode = process.env.ADMIN_PASSCODE || 'tpbc2026';
