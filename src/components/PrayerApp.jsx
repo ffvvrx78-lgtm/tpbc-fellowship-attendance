@@ -15,6 +15,7 @@ import {
   HeartHandshake,
   PencilLine,
   X,
+  Lock,
 } from 'lucide-react';
 import { api } from '../api.js';
 import {
@@ -23,6 +24,7 @@ import {
 } from '../../shared/prayerCalendar.mjs';
 import { parseStrictCount } from '../../shared/monthLock.mjs';
 import PrayerCharts from './PrayerCharts.jsx';
+import AdminPanel from './AdminPanel.jsx';
 
 const SUSPENDED_PRESETS = ['暫停', '公假休息', '教會特別聚會', '惡劣天氣暫停'];
 
@@ -35,7 +37,7 @@ function normalizeDigitInput(val) {
 
 export default function PrayerApp() {
   const initialTarget = getCurrentPrayerYearMonthWeek();
-  const [activeTab, setActiveTab] = useState('report'); // 'report' | 'charts'
+  const [activeTab, setActiveTab] = useState('report'); // 'report' | 'charts' | 'admin'
   const [year, setYear] = useState(initialTarget.year);
   const [month, setMonth] = useState(initialTarget.month);
   const [monthData, setMonthData] = useState(null);
@@ -341,27 +343,65 @@ export default function PrayerApp() {
             })}
           </nav>
 
-          {/* 右側快速回到本週按鈕 */}
-          <button
-            type="button"
-            onClick={() => {
-              setActiveTab('report');
-              jumpToCurrentWeek();
-            }}
-            className="px-2.5 py-1.5 rounded-xl text-xs font-bold text-[#1F6E5C] bg-[#E8F4F0] hover:bg-[#D9ECE6] flex items-center gap-1 shrink-0 whitespace-nowrap transition"
-          >
-            <RotateCcw className="w-3.5 h-3.5" />
-            <span>本週</span>
-          </button>
+          {/* 右側快速回到本週 + 管理員專區入口（與主站一致） */}
+          <div className="flex items-center gap-1.5 shrink-0">
+            {activeTab !== 'admin' && (
+              <button
+                type="button"
+                onClick={() => {
+                  setActiveTab('report');
+                  jumpToCurrentWeek();
+                }}
+                className="px-2 sm:px-2.5 py-1.5 rounded-xl text-xs font-bold text-[#1F6E5C] bg-[#E8F4F0] hover:bg-[#D9ECE6] flex items-center gap-1 shrink-0 whitespace-nowrap transition"
+              >
+                <RotateCcw className="w-3.5 h-3.5 shrink-0" />
+                <span>本週</span>
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={() => {
+                if (activeTab === 'admin') {
+                  setActiveTab('report');
+                  loadMonth(year, month);
+                  setChartsRefresh((n) => n + 1);
+                } else {
+                  setActiveTab('admin');
+                }
+              }}
+              className={`px-2 sm:px-2.5 py-1.5 rounded-xl text-xs font-bold flex items-center gap-1 shrink-0 whitespace-nowrap transition ${
+                activeTab === 'admin'
+                  ? 'bg-[#1E2B2A] text-amber-300'
+                  : 'text-[#738481] hover:text-[#1E2B2A] hover:bg-[#EFECE5]'
+              }`}
+              title="同工 / 管理員專區"
+            >
+              <Lock className="w-3.5 h-3.5 shrink-0" />
+              <span>同工</span>
+            </button>
+          </div>
         </div>
       </header>
 
       <main
         className={`flex-1 min-w-0 w-full mx-auto px-3 sm:px-4 pt-3.5 sm:pt-5 pb-28 sm:pb-12 ${
-          activeTab === 'charts' ? 'max-w-[920px]' : 'max-w-[620px]'
+          activeTab === 'charts' || activeTab === 'admin' ? 'max-w-[920px]' : 'max-w-[620px]'
         }`}
       >
-        {activeTab === 'report' ? (
+        {activeTab === 'admin' ? (
+          <AdminPanel
+            initialModule="prayer"
+            onClose={() => {
+              setActiveTab('report');
+              loadMonth(year, month);
+              setChartsRefresh((n) => n + 1);
+            }}
+            onDataChanged={() => {
+              loadMonth(year, month);
+              setChartsRefresh((n) => n + 1);
+            }}
+          />
+        ) : activeTab === 'report' ? (
           <div className="space-y-3.5 animate-step-in">
             {/* 精簡頂部問候與月份切換器（讓一覽表首屏立即可見） */}
             <div className="bg-gradient-to-br from-[#1F3A52] via-[#1F5660] to-[#1F6E5C] text-white rounded-[24px] p-3.5 sm:p-4 shadow-md">

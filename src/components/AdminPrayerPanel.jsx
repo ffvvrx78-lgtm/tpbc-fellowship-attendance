@@ -45,7 +45,7 @@ function normalizeDigitInput(val) {
     .slice(0, 4);
 }
 
-export default function AdminPrayerPanel() {
+export default function AdminPrayerPanel({ onDataChanged } = {}) {
   const initialTarget = getCurrentPrayerYearMonthWeek();
   const hkNow = getHongKongToday();
   const [subTab, setSubTab] = useState('board'); // 'board' | 'charts' | 'tools'
@@ -233,6 +233,7 @@ export default function AdminPrayerPanel() {
       });
       if (res.monthState) setMonthData(res.monthState);
       setRefreshCharts((n) => n + 1);
+      onDataChanged?.();
       setConfirmClearCell(false);
       setEditingCell(null);
     } catch (err) {
@@ -332,6 +333,7 @@ export default function AdminPrayerPanel() {
       setPreviewData(null);
       loadMonth(year, month);
       setRefreshCharts((n) => n + 1);
+      onDataChanged?.();
     } catch (err) {
       setToolError(err.message || '套用祈禱會同步失敗');
     } finally {

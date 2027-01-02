@@ -47,7 +47,7 @@ async function copyTextToClipboard(text) {
   ta.remove();
 }
 
-export default function AdminPanel({ onClose, onDataChanged }) {
+export default function AdminPanel({ onClose, onDataChanged, initialModule = 'fellowship' }) {
   const hkNow = getHongKongToday();
   const [authed, setAuthed] = useState(Boolean(getStoredAdminToken()));
   const [adminRole, setAdminRole] = useState(''); // 'super_admin' | 'admin'
@@ -57,7 +57,7 @@ export default function AdminPanel({ onClose, onDataChanged }) {
   const [loggingIn, setLoggingIn] = useState(false);
 
   // 管理員頂層模組：fellowship（團契）| prayer（祈禱會）
-  const [adminModule, setAdminModule] = useState('fellowship');
+  const [adminModule, setAdminModule] = useState(initialModule === 'prayer' ? 'prayer' : 'fellowship');
   // 團契管理員分頁：insights | matrix | board | sync | settings
   const [tab, setTab] = useState('insights');
   const [mode, setMode] = useState('yoy_25_26');
@@ -416,7 +416,9 @@ export default function AdminPanel({ onClose, onDataChanged }) {
             教牧及管理員專區
           </h2>
           <p className="text-xs text-[#6B7C79] mt-1.5 leading-relaxed">
-            此專區包含個別團契增長與縮減深度分析、牧養關顧名單及執事會截數報表。為免引起不必要比較心態，僅供授權同工查閱。
+            {initialModule === 'prayer'
+              ? '此專區供管理員查閱祈禱會與教會整體出席統計、補錄資料、匯出 Excel 報表及同步試算表，僅供授權同工登入。'
+              : '此專區包含個別團契增長與縮減深度分析、牧養關顧名單及執事會截數報表。為免引起不必要比較心態，僅供授權同工查閱。'}
           </p>
 
           <form onSubmit={handleLogin} className="mt-5 space-y-3.5">
@@ -626,7 +628,7 @@ export default function AdminPanel({ onClose, onDataChanged }) {
       </div>
 
       {adminModule === 'prayer' ? (
-        <AdminPrayerPanel />
+        <AdminPrayerPanel onDataChanged={onDataChanged} />
       ) : (
         <>
           {/* 管理員五個子頁籤 */}
