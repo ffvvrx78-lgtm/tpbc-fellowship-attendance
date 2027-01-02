@@ -159,10 +159,11 @@ export function getPrayerMonthWeeks(year, month) {
 }
 
 /**
- * 根據香港時間今天，自動定位所屬的祈禱會年月與週次（含跨月週三起計處理）
+ * 根據香港時間今天，自動定位所屬的祈禱會年月與週次（含跨月週三起計處理，嚴格以毫秒數運算）
  */
-export function getCurrentPrayerYearMonthWeek(now = new Date()) {
-  const hk = getHongKongToday(now);
+export function getCurrentPrayerYearMonthWeek(now = Date.now()) {
+  const ms = now instanceof Date ? now.getTime() : Number(now);
+  const hk = getHongKongToday(Number.isFinite(ms) ? ms : Date.now());
   const todayUtcMs = Date.UTC(hk.year, hk.month - 1, hk.day);
 
   // 檢查當月、下月、上月（處理月底星期三歸屬下月第 1 週的邊界）
@@ -222,30 +223,36 @@ export function computePrayerMonthState(year, month, records = []) {
     if (w > maxRecWeek) maxRecWeek = w;
   }
 
-  // 若歷史數據（例如舊制紀錄）在第 5 週仍有數字，補上第 5 週欄以免漏顯示
+  // 若歷史數據（例如 2024-06、2025-08 舊制紀錄）在第 5 週仍有數字，補上「舊制第5週」欄避免與下月第1週撞期
   const weeks = [...baseWeeks];
   if (maxRecWeek === 5 && weeks.length === 4) {
     const w4 = weeks[3];
     const extraWedMs = w4.wedMs + 7 * DAY_MS;
-    const wed = formatUtcDateParts(extraWedMs);
-    const sat = formatUtcDateParts(extraWedMs + 3 * DAY_MS);
     const sessionDates = {};
     for (const s of PRAYER_SESSIONS) {
-      sessionDates[s.key] = formatUtcDateParts(extraWedMs + s.dayOffset * DAY_MS);
+      sessionDates[s.key] = {
+        year: y,
+        month: m,
+        day: null,
+        weekdayZh: s.weekdayZh,
+        slashLabel: '舊制W5',
+        zhDate: `${m}月舊制第5週`,
+        fullLabel: `${m}月舊制第5週（${s.weekdayZh}）`,
+      };
     }
     weeks.push({
       week: 5,
       wedMs: extraWedMs,
       tueEndMs: extraWedMs + 6 * DAY_MS,
-      wedYear: wed.year,
-      wedMonth: wed.month,
-      wedDay: wed.day,
-      wedIso: wed.iso,
-      wedLabel: wed.slashLabel,
-      weekHeader: `Week 5 (${wed.slashLabel})`,
-      zhLabel: `第 5 週（${wed.slashLabel} 週三起）`,
-      shortLabel: `第5週 · ${wed.slashLabel}`,
-      rangeLabel: `${wed.slashLabel}–${sat.slashLabel}`,
+      wedYear: y,
+      wedMonth: m,
+      wedDay: null,
+      wedIso: '',
+      wedLabel: '舊制',
+      weekHeader: 'Week 5 (舊制)',
+      zhLabel: '第 5 週（舊制紀錄）',
+      shortLabel: '第5週 · 舊制',
+      rangeLabel: '舊制第5週',
       sessionDates,
       isExtraHistorical: true,
     });
@@ -302,21 +309,22 @@ export function computePrayerMonthState(year, month, records = []) {
         }
       }
     }
+    const hasAny = regularReported > 0 || hasBig;
     return {
       week: wInfo.week,
       wedLabel: wInfo.wedLabel,
-      regularTotal,
+      regularTotal: regularReported > 0 ? regularTotal : null,
       regularReported,
       bigCount: hasBig ? bigCount : null,
-      allTotal: regularTotal + bigCount,
+      hasAny,
+      allTotal: hasAny ? regularTotal + bigCount : null,
     };
   });
 
-  const regularAvgSum = round1(
-    rows
-      .filter((r) => !r.isBig && r.monthAvg !== null)
-      .reduce((acc, r) => acc + r.monthAvg, 0)
-  );
+  const regAvgRows = rows.filter((r) => !r.isBig && r.monthAvg !== null);
+  const regularAvgSum = regAvgRows.length
+    ? round1(regAvgRows.reduce((acc, r) => acc + r.monthAvg, 0))
+    : null;
   const bigRow = rows.find((r) => r.key === 'monthly_big');
   const monthlyBigAvg = bigRow ? bigRow.monthAvg : null;
   const filledCount = rows.reduce((acc, r) => acc + r.reportedWeeks, 0);
@@ -329,7 +337,7 @@ export function computePrayerMonthState(year, month, records = []) {
     rows,
     weeklyTotals,
     summary: {
-      regularAvgSum: regularAvgSum || 0,
+      regularAvgSum,
       monthlyBigAvg,
       filledCount,
       weekCount: weeks.length,
@@ -421,11 +429,17 @@ export function computePrayerStats(allRecords = [], requestedYear = null) {
     monthlyTable.push(row);
   }
 
-  // 指定年份各場次年度彙總
+  // 指定年份各場次年度彙總（與歷年對比柱狀圖統一使用各月月均之年度平均，並保留逐次平均參考）
   const sessionSummaries = PRAYER_SESSIONS.map((s) => {
     const yRecs = normalRecords.filter((r) => r.year === targetYear && r.sessionKey === s.key);
     const allRecs = normalRecords.filter((r) => r.sessionKey === s.key);
     const monthAvgs = monthlyTable.map((r) => r[s.key]).filter((v) => v !== null);
+    const monthlyMean = monthAvgs.length
+      ? round1(monthAvgs.reduce((a, b) => a + b, 0) / monthAvgs.length)
+      : null;
+    const perSessionMean = yRecs.length
+      ? round1(yRecs.reduce((a, b) => a + b.count, 0) / yRecs.length)
+      : null;
     return {
       key: s.key,
       name: s.name,
@@ -434,12 +448,9 @@ export function computePrayerStats(allRecords = [], requestedYear = null) {
       color: s.color,
       softBg: s.softBg,
       targetYearCount: yRecs.length,
-      targetYearAvg: yRecs.length
-        ? round1(yRecs.reduce((a, b) => a + b.count, 0) / yRecs.length)
-        : null,
-      targetYearMonthlyAvg: monthAvgs.length
-        ? round1(monthAvgs.reduce((a, b) => a + b, 0) / monthAvgs.length)
-        : null,
+      targetYearAvg: monthlyMean,
+      targetYearPerSessionAvg: perSessionMean,
+      targetYearMonthlyAvg: monthlyMean,
       targetYearPeak: yRecs.length ? Math.max(...yRecs.map((r) => r.count)) : null,
       totalGatherings: allRecs.length,
     };

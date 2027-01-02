@@ -41,9 +41,6 @@ export default function PrayerCharts({ refreshSignal = 0 }) {
       const data = await api.getPrayerStats(yr);
       if (reqRef.current === id) {
         setStats(data);
-        if (yr === null && data?.targetYear) {
-          setSelectedYear(data.targetYear);
-        }
       }
     } catch (err) {
       if (reqRef.current === id) setError(err.message || '載入祈禱會統計失敗');
@@ -113,6 +110,7 @@ export default function PrayerCharts({ refreshSignal = 0 }) {
 
   // 圖表 2：指定年份週間四場（週三、週四、週五、週六）月平均走勢
   const regularSessions = sessionSummaries.filter((s) => !s.isBig);
+  const hasTargetRegularData = monthlyTable.some((row) => row.regularTotalAvg !== null);
   const regularLinesData = {
     labels: monthLabels,
     datasets: regularSessions.map((s) => ({
@@ -129,11 +127,13 @@ export default function PrayerCharts({ refreshSignal = 0 }) {
     })),
   };
 
-  // 圖表 3：歷年週間四場總和月均對比（折線）+ 歷年各場次年均（棒形圖）
-  const yearsWithData = yearlyComparison.filter((y) => y.hasData);
+  // 圖表 3：歷年週間四場總和月均對比（折線）+ 歷年各場次年均（棒形圖，僅含已有週間紀錄之年份）
+  const yearsWithRegularData = yearlyComparison.filter(
+    (y) => y.wed !== null || y.thu !== null || y.fri !== null || y.sat !== null
+  );
   const yearlyBarData = {
     labels: ['週三祈禱會', '週四祈禱會', '週五晚禱會', '週六祈禱會'],
-    datasets: yearsWithData.map((yc, idx) => {
+    datasets: yearsWithRegularData.map((yc, idx) => {
       const st = getYearStyle(yc.year, idx);
       return {
         label: `${yc.year} 年均`,
@@ -340,7 +340,13 @@ export default function PrayerCharts({ refreshSignal = 0 }) {
             週三、週四、週五晚禱會與週六祈禱會每月平均人數變化
           </p>
         </div>
-        <ResponsiveChart type="line" data={regularLinesData} options={commonLineOpts('人')} height={230} />
+        {hasTargetRegularData ? (
+          <ResponsiveChart type="line" data={regularLinesData} options={commonLineOpts('人')} height={230} />
+        ) : (
+          <div className="py-10 rounded-2xl bg-[#FAF8F4] border border-dashed border-[#DFD8CA] text-center text-xs text-[#6B7C79]">
+            {targetYear} 年暫未有週間祈禱會填報紀錄，開始填報後將自動繪製月均曲線。
+          </div>
+        )}
       </div>
 
       {/* 圖表 3：歷年各場年均柱狀圖 ＋ 週間四場合計跨年走勢 */}

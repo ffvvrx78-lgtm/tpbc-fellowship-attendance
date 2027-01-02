@@ -204,7 +204,7 @@ function buildStylesXml() {
     </border>
   </borders>
   <cellStyleXfs count="1"><xf numFmtId="0" fontId="0" fillId="0" borderId="0"/></cellStyleXfs>
-  <cellXfs count="13">
+  <cellXfs count="14">
     <xf numFmtId="0" fontId="0" fillId="0" borderId="0" xfId="0"/>
     <xf numFmtId="0" fontId="1" fillId="2" borderId="1" xfId="0" applyFont="1" applyFill="1" applyBorder="1" applyAlignment="1"><alignment horizontal="left" vertical="center"/></xf>
     <xf numFmtId="0" fontId="2" fillId="3" borderId="1" xfId="0" applyFont="1" applyFill="1" applyBorder="1" applyAlignment="1"><alignment horizontal="center" vertical="center"/></xf>
@@ -218,7 +218,11 @@ function buildStylesXml() {
     <xf numFmtId="0" fontId="4" fillId="6" borderId="1" xfId="0" applyFont="1" applyFill="1" applyBorder="1" applyAlignment="1"><alignment horizontal="center" vertical="center"/></xf>
     <xf numFmtId="0" fontId="2" fillId="5" borderId="1" xfId="0" applyFont="1" applyFill="1" applyBorder="1" applyAlignment="1"><alignment horizontal="center" vertical="center"/></xf>
     <xf numFmtId="164" fontId="5" fillId="3" borderId="1" xfId="0" applyNumberFormat="1" applyFont="1" applyFill="1" applyBorder="1" applyAlignment="1"><alignment horizontal="center" vertical="center"/></xf>
+    <xf numFmtId="164" fontId="3" fillId="4" borderId="1" xfId="0" applyNumberFormat="1" applyFont="1" applyFill="1" applyBorder="1" applyAlignment="1"><alignment horizontal="center" vertical="center"/></xf>
   </cellXfs>
+  <cellStyles count="1">
+    <cellStyle name="Normal" xfId="0" builtinId="0"/>
+  </cellStyles>
 </styleSheet>`;
 }
 
@@ -234,11 +238,10 @@ function numCell(ref, val, style = 4) {
 }
 
 function formulaCell(ref, formula, cachedNum, style = 5) {
-  const valTag =
-    cachedNum !== null && cachedNum !== undefined && Number.isFinite(cachedNum)
-      ? `<v>${fmtNum(cachedNum)}</v>`
-      : '';
-  return `<c r="${ref}" s="${style}"><f>${sanitizeXmlText(formula)}</f>${valTag}</c>`;
+  if (cachedNum !== null && cachedNum !== undefined && Number.isFinite(cachedNum)) {
+    return `<c r="${ref}" s="${style}"><f>${sanitizeXmlText(formula)}</f><v>${fmtNum(cachedNum)}</v></c>`;
+  }
+  return `<c r="${ref}" t="str" s="${style}"><f>${sanitizeXmlText(formula)}</f><v></v></c>`;
 }
 
 /**
@@ -309,6 +312,7 @@ export function buildPrayerWorkbookXlsx({ year, records = [] }) {
     const regStartRow = curRow;
     const regSessions = PRAYER_SESSIONS.filter((s) => !s.isBig);
     const weekSums = [0, 0, 0, 0, 0];
+    const weekHasCount = [false, false, false, false, false];
     for (let si = 0; si < regSessions.length; si++) {
       const s = regSessions[si];
       const rNum = curRow;
@@ -326,6 +330,7 @@ export function buildPrayerWorkbookXlsx({ year, records = [] }) {
           const n = Number(rec.count);
           nums.push(n);
           weekSums[w - 1] += n;
+          weekHasCount[w - 1] = true;
           cells.push(numCell(ref, n, 4));
         } else {
           cells.push(strCell(ref, rec.note || '暫停', 10));
@@ -340,27 +345,34 @@ export function buildPrayerWorkbookXlsx({ year, records = [] }) {
     const regEndRow = curRow - 1;
     s1Merges.push(`A${regStartRow}:A${regEndRow}`);
 
-    // Weekly Total 列（含大祈禱會 + 週間四場，對齊教會原表）
+    // Weekly Total 列（C–G 欄含大祈禱會與週間四場；H 欄為週間四場月均合計；無資料留空不填 0）
     const totRow = curRow;
-    const totCells = [strCell(`A${totRow}`, 'Weekly Total', 6), `<c r="B${totRow}" s="6"/>`];
+    const totCells = [strCell(`A${totRow}`, 'Weekly Total（右欄:週間均和）', 6), `<c r="B${totRow}" s="6"/>`];
     s1Merges.push(`A${totRow}:B${totRow}`);
     for (let w = 1; w <= 5; w++) {
       const col = colLetter(2 + w);
       const bigRec = recMap.get(`monthly_big-${m}-${w}`);
-      const bigN = bigRec && bigRec.status === 'normal' && bigRec.count !== null ? Number(bigRec.count) : 0;
+      const hasBigNum = bigRec && bigRec.status === 'normal' && bigRec.count !== null && bigRec.count !== undefined;
+      const bigN = hasBigNum ? Number(bigRec.count) : 0;
+      const hasAnyNum = weekHasCount[w - 1] || hasBigNum;
       totCells.push(
-        formulaCell(`${col}${totRow}`, `SUM(${col}${bigRowNum}:${col}${regEndRow})`, weekSums[w - 1] + bigN, 7)
+        formulaCell(
+          `${col}${totRow}`,
+          `IF(COUNT(${col}${bigRowNum}:${col}${regEndRow})>0,SUM(${col}${bigRowNum}:${col}${regEndRow}),"")`,
+          hasAnyNum ? weekSums[w - 1] + bigN : null,
+          7
+        )
       );
     }
-    const regAvgTotal = regSessions
+    const regAvgVals = regSessions
       .map((s) => monthAvgRefs[`${m}-${s.key}`]?.val)
-      .filter((v) => v !== null && v !== undefined)
-      .reduce((a, b) => a + b, 0);
+      .filter((v) => v !== null && v !== undefined);
+    const regAvgTotal = regAvgVals.reduce((a, b) => a + b, 0);
     totCells.push(
       formulaCell(
         `H${totRow}`,
         `IF(COUNT(H${regStartRow}:H${regEndRow})>0,SUM(H${regStartRow}:H${regEndRow}),"")`,
-        regAvgTotal > 0 ? regAvgTotal : null,
+        regAvgVals.length > 0 ? regAvgTotal : null,
         5
       )
     );
@@ -372,8 +384,8 @@ export function buildPrayerWorkbookXlsx({ year, records = [] }) {
 <worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">
   <sheetViews><sheetView tabSelected="1" workbookViewId="0"><pane ySplit="1" topLeftCell="A2" activePane="bottomLeft" state="frozen"/></sheetView></sheetViews>
   <cols>
-    <col min="1" max="1" width="16" customWidth="1"/>
-    <col min="2" max="2" width="11" customWidth="1"/>
+    <col min="1" max="1" width="18" customWidth="1"/>
+    <col min="2" max="2" width="12" customWidth="1"/>
     <col min="3" max="7" width="15" customWidth="1"/>
     <col min="8" max="8" width="13" customWidth="1"/>
   </cols>
@@ -409,7 +421,7 @@ export function buildPrayerWorkbookXlsx({ year, records = [] }) {
           hasReg = true;
         }
       }
-      cells.push(formulaCell(`${col}${rNum}`, `IF(${info.ref}="","",${info.ref})`, v, s.isBig ? 9 : 5));
+      cells.push(formulaCell(`${col}${rNum}`, `IF(${info.ref}="","",${info.ref})`, v, s.isBig ? 13 : 5));
     });
     const bigV = monthAvgRefs[`${m}-monthly_big`]?.val ?? null;
     const regOut = hasReg ? regSum : null;
@@ -465,6 +477,7 @@ export function buildPrayerWorkbookXlsx({ year, records = [] }) {
     <sheet name="祈禱會人數" sheetId="1" r:id="rId1"/>
     <sheet name="祈禱會月均總表" sheetId="2" r:id="rId2"/>
   </sheets>
+  <calcPr calcId="191029" fullCalcOnLoad="1"/>
 </workbook>`;
 
   const workbookRelsXml = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
@@ -498,12 +511,15 @@ export function buildPrayerCsv({ year, records = [] }) {
   const lines = [['年份', '月份', '聚會場次', '第1週', '第2週', '第3週', '第4週', '第5週', '本月平均'].map(escapeCsvCell).join(',')];
   for (let m = 1; m <= 12; m++) {
     const weeks = getPrayerMonthWeeks(y, m);
+    const hasW5Data = PRAYER_SESSIONS.some((s) => recMap.has(`${s.key}-${m}-5`));
     lines.push(
       [
         y,
         `${m}月週三起計`,
         '週次日期',
-        ...[0, 1, 2, 3, 4].map((i) => (weeks[i] ? weeks[i].weekHeader : '')),
+        ...[0, 1, 2, 3, 4].map((i) =>
+          weeks[i] ? weeks[i].weekHeader : i === 4 && hasW5Data ? 'Week 5 (舊制)' : ''
+        ),
         '',
       ]
         .map(escapeCsvCell)
@@ -531,6 +547,12 @@ export function buildPrayerCsv({ year, records = [] }) {
 }
 
 // ==================== 線上祈禱會 Google 試算表免 API Key 同步解析 ====================
+
+function toHalfWidthDigits(str) {
+  return String(str || '').replace(/[０-９]/g, (c) =>
+    String.fromCharCode(c.charCodeAt(0) - 0xfee0)
+  );
+}
 
 export async function fetchPrayerSheetTabs(sheetUrlOrId) {
   const sheetId = extractSpreadsheetId(sheetUrlOrId);
@@ -561,7 +583,8 @@ export async function fetchPrayerSheetTabs(sheetUrlOrId) {
     const gid = match[2];
     if (seen.has(gid)) continue;
     seen.add(gid);
-    const ym = rawName.trim().match(/^(20\d{2})\s*年?$/);
+    const cleanName = toHalfWidthDigits(rawName).trim();
+    const ym = cleanName.match(/^(20\d{2})(?:\s*年?|\s*祈禱會.*)$/);
     if (!ym) continue;
     tabs.push({ name: rawName.trim(), gid, year: Number(ym[1]) });
   }
@@ -582,6 +605,29 @@ function matchPrayerSessionRow(colA, colB) {
   return null;
 }
 
+function parseMonthYearLabel(text, fallbackYear) {
+  const norm = toHalfWidthDigits(text).trim();
+  if (!norm) return null;
+  const m = norm.match(/^(\d{1,2})\s*月(?:\s*[（(]\s*(20\d{2})\s*年?\s*[)）])?/);
+  if (!m) return null;
+  const month = Number(m[1]);
+  if (month < 1 || month > 12) return null;
+  const blockYear = m[2] ? Number(m[2]) : Number(fallbackYear);
+  return { month, blockYear };
+}
+
+function detectWeekColumnMap(row) {
+  const map = {};
+  for (let c = 0; c < row.length; c++) {
+    const cell = toHalfWidthDigits(row[c]).trim();
+    const wm = cell.match(/^Week\s*([1-5])(?:\b|\s|[（(])/i) || cell.match(/^第\s*([1-5])\s*週/);
+    if (wm) {
+      map[Number(wm[1])] = c;
+    }
+  }
+  return Object.keys(map).length >= 3 ? map : null;
+}
+
 export async function fetchAndParsePrayerSheetYear({ sheetUrlOrId, gid = null, sheetName = null, year }) {
   const sheetId = extractSpreadsheetId(sheetUrlOrId);
   if (!sheetId) throw new Error('祈禱會試算表連結格式無效');
@@ -597,85 +643,116 @@ export async function fetchAndParsePrayerSheetYear({ sheetUrlOrId, gid = null, s
   } else {
     const targetSheet = sheetName || String(year);
     const res = await fetch(
-      `https://docs.google.com/spreadsheets/d/${sheetId}/gviz/tq?tqx=out:csv&sheet=${encodeURIComponent(targetSheet)}`,
+      `https://docs.google.com/spreadsheets/d/${sheetId}/gviz/tq?tqx=out:csv&headers=0&sheet=${encodeURIComponent(targetSheet)}`,
       { headers: { 'User-Agent': 'TPBC-Prayer-Sync/1.0' }, signal: AbortSignal.timeout(15000) }
     );
     if (!res.ok) throw new Error(`無法讀取工作表「${targetSheet}」（HTTP ${res.status}）`);
     csvText = await res.text();
   }
 
+  if (
+    csvText.trimStart().startsWith('<!DOCTYPE') ||
+    csvText.includes('accounts.google.com/ServiceLogin') ||
+    csvText.includes('Sign in - Google Accounts')
+  ) {
+    throw new Error('該試算表目前為私人權限，請先設為「知道連結的使用者可檢視」。');
+  }
+
+  const targetYear = Number(year);
   const rows = parseCsv(csvText);
-  const parsedRecords = [];
+  const dedupMap = new Map();
   let currentMonth = null;
-  let pendingBigRow = null; // 處理「每月第二週大祈禱會」排在「N月(2026年)」列上方一行的排版
+  let currentYear = targetYear;
+  let weekColMap = { 1: 2, 2: 3, 3: 4, 4: 5, 5: 6 };
+  let pendingBigRow = null;
+
+  const pushRowWeeks = (sessionKey, rowData, recYear, recMonth, colMap) => {
+    if (!recMonth || recYear !== targetYear) return;
+    for (let w = 1; w <= 5; w++) {
+      const colIdx = colMap[w];
+      if (colIdx === undefined) continue;
+      const parsed = parseSheetCell(rowData[colIdx]);
+      if (!parsed) continue;
+      const key = `${sessionKey}-${recYear}-${recMonth}-${w}`;
+      dedupMap.set(key, {
+        sessionKey,
+        sessionName: PRAYER_SESSION_MAP.get(sessionKey).name,
+        year: recYear,
+        month: recMonth,
+        week: w,
+        ...parsed,
+      });
+    }
+  };
 
   for (const row of rows) {
     const c0 = String(row[0] || '').trim();
     const c1 = String(row[1] || '').trim();
-    const joinedHeader = row.slice(0, 8).join(' ');
 
-    if (/Week\s*1/i.test(joinedHeader)) {
+    // 1. 偵測 Week 1..5 週次表頭列（動態對應欄位索引，防範中間插欄導致同工名誤讀）
+    const detectedCols = detectWeekColumnMap(row);
+    if (detectedCols) {
+      if (pendingBigRow && currentMonth) {
+        pushRowWeeks('monthly_big', pendingBigRow, currentYear, currentMonth, weekColMap);
+      }
       pendingBigRow = null;
+      weekColMap = detectedCols;
+      // 若月份與 Week 1 標頭在同一列（例如本系統匯出格式），同時解析月份；否則歸零避免跨月誤寫
+      const sameRowYm = parseMonthYearLabel(c0, targetYear) || parseMonthYearLabel(c1, targetYear);
+      if (sameRowYm) {
+        currentMonth = sameRowYm.month;
+        currentYear = sameRowYm.blockYear;
+      } else {
+        currentMonth = null;
+        currentYear = targetYear;
+      }
       continue;
     }
+
     if (/Weekly\s*Total/i.test(c0) || /Weekly\s*Total/i.test(c1)) {
-      pendingBigRow = null;
+      if (pendingBigRow && currentMonth) {
+        pushRowWeeks('monthly_big', pendingBigRow, currentYear, currentMonth, weekColMap);
+        pendingBigRow = null;
+      }
       continue;
     }
 
-    // 偵測月份標籤（例：1月(2026年)、12月）
-    const monthMatch = c0.match(/^(\d{1,2})\s*月/);
-    if (monthMatch) {
-      const m = Number(monthMatch[1]);
-      if (m >= 1 && m <= 12) {
-        currentMonth = m;
-        // 將剛才暫存在月份上方的「每月大祈禱會」列正式歸入此月
-        if (pendingBigRow) {
-          for (let w = 1; w <= 5; w++) {
-            const parsed = parseSheetCell(pendingBigRow[1 + w]);
-            if (parsed) {
-              parsedRecords.push({
-                sessionKey: 'monthly_big',
-                sessionName: PRAYER_SESSION_MAP.get('monthly_big').name,
-                year: Number(year),
-                month: currentMonth,
-                week: w,
-                ...parsed,
-              });
-            }
-          }
-          pendingBigRow = null;
-        }
+    // 2. 偵測月份標籤（支援全形數字「８月(2026年)」及跨年列「1月(2027年)」）
+    const ym = parseMonthYearLabel(c0, targetYear);
+    if (ym) {
+      currentMonth = ym.month;
+      currentYear = ym.blockYear;
+      if (pendingBigRow) {
+        pushRowWeeks('monthly_big', pendingBigRow, currentYear, currentMonth, weekColMap);
+        pendingBigRow = null;
       }
     }
 
     const sessionKey = matchPrayerSessionRow(c0, c1);
     if (!sessionKey) continue;
 
-    if (sessionKey === 'monthly_big' && !monthMatch) {
-      // 在 2026 年表中，「每月第二週大祈禱會」出現在「N月(2026年)」之前一列，先暫存等待下一列確認月份
-      pendingBigRow = row;
+    if (sessionKey === 'monthly_big' && !ym) {
+      if (currentMonth) {
+        // 若已在本月區塊內（例如本系統匯出或大祈禱會排在月份後），直接歸入本月
+        pushRowWeeks('monthly_big', row, currentYear, currentMonth, weekColMap);
+      } else {
+        // 在教會 2026 表中，大祈禱會列位於「N月(2026年)」上方一列，暫存待月份列確認後歸位
+        pendingBigRow = row;
+      }
       continue;
     }
 
-    if (!currentMonth) continue;
-    for (let w = 1; w <= 5; w++) {
-      const parsed = parseSheetCell(row[1 + w]);
-      if (!parsed) continue;
-      parsedRecords.push({
-        sessionKey,
-        sessionName: PRAYER_SESSION_MAP.get(sessionKey).name,
-        year: Number(year),
-        month: currentMonth,
-        week: w,
-        ...parsed,
-      });
-    }
+    pushRowWeeks(sessionKey, row, currentYear, currentMonth, weekColMap);
   }
 
+  if (pendingBigRow && currentMonth) {
+    pushRowWeeks('monthly_big', pendingBigRow, currentYear, currentMonth, weekColMap);
+  }
+
+  const parsedRecords = Array.from(dedupMap.values());
   return {
     sheetId,
-    year: Number(year),
+    year: targetYear,
     totalParsedCells: parsedRecords.length,
     records: parsedRecords,
   };

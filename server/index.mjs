@@ -697,6 +697,59 @@ app.get('/api/prayer/stats', (req, res) => {
   res.json(computePrayerStats(records, requestedYear));
 });
 
+app.put('/api/admin/prayer/records', requireAdmin, (req, res) => {
+  const { sessionKey, year, month, week, count, status = 'normal', note = '' } = req.body || {};
+  const y = Number(year);
+  const m = Number(month);
+  const w = Number(week);
+  if (!PRAYER_SESSION_KEYS.includes(sessionKey)) {
+    return res.status(400).json({ error: '請選擇正確的祈禱會場次' });
+  }
+  if (!Number.isInteger(y) || y < 2020 || y > 2035 || !Number.isInteger(m) || m < 1 || m > 12 || !Number.isInteger(w) || w < 1 || w > 5) {
+    return res.status(400).json({ error: '請選擇正確的年月與週次（第 1–5 週）' });
+  }
+  if (!['normal', 'suspended', 'special', 'clear'].includes(status)) {
+    return res.status(400).json({ error: '無效的聚會狀態' });
+  }
+
+  if (status === 'clear') {
+    db.prepare('DELETE FROM prayer_records WHERE session_key = ? AND year = ? AND month = ? AND week = ?').run(
+      sessionKey,
+      y,
+      m,
+      w
+    );
+  } else {
+    let parsedCount = null;
+    if (status === 'normal') {
+      parsedCount = parseStrictCount(count);
+      if (parsedCount === null) {
+        return res.status(400).json({ error: '請輸入有效的出席人數（0 至 2000 之間的整數）' });
+      }
+    }
+    const cleanNote = String(note || '').trim().slice(0, 80);
+    db.prepare(
+      `INSERT INTO prayer_records (session_key, year, month, week, count, status, note, source)
+       VALUES (?, ?, ?, ?, ?, ?, ?, 'admin')
+       ON CONFLICT(session_key, year, month, week) DO UPDATE SET
+         count = excluded.count,
+         status = excluded.status,
+         note = excluded.note,
+         source = 'admin',
+         updated_at = CURRENT_TIMESTAMP`
+    ).run(sessionKey, y, m, w, parsedCount, status, cleanNote);
+  }
+
+  const records = db
+    .prepare('SELECT session_key, year, month, week, count, status, note, updated_at FROM prayer_records WHERE year = ? AND month = ?')
+    .all(y, m);
+  res.json({
+    ok: true,
+    cleared: status === 'clear',
+    monthState: computePrayerMonthState(y, m, records),
+  });
+});
+
 app.get('/api/admin/prayer/export-xlsx', requireAdmin, (req, res) => {
   const hk = getHongKongToday();
   const rawYear = Number(req.query.year) || hk.year;
@@ -775,15 +828,15 @@ app.post('/api/admin/prayer/sheet-sync/apply', requireAdmin, async (req, res) =>
     const savedUrl = getSetting(PRAYER_SHEET_URL_SETTINGS_KEY) || DEFAULT_PRAYER_SHEET_URL;
     const sheetUrl = String(body.sheetUrl || savedUrl).trim();
     const year = Number(body.year) || getHongKongToday().year;
-    if (sheetUrl && sheetUrl !== savedUrl) {
-      setSetting(PRAYER_SHEET_URL_SETTINGS_KEY, sheetUrl);
-    }
     const parsed = await fetchAndParsePrayerSheetYear({
       sheetUrlOrId: sheetUrl,
       gid: body.gid || null,
       sheetName: body.sheetName || String(year),
       year,
     });
+    if (sheetUrl && sheetUrl !== savedUrl) {
+      setSetting(PRAYER_SHEET_URL_SETTINGS_KEY, sheetUrl);
+    }
     const existing = db
       .prepare('SELECT session_key, month, week, count, status, note FROM prayer_records WHERE year = ?')
       .all(year);

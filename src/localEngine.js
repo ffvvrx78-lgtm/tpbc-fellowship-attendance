@@ -1131,6 +1131,9 @@ export const localEngine = {
     const cur = getCurrentPrayerYearMonthWeek();
     const y = Number(year) || cur.year;
     const m = Number(month) || cur.month;
+    if (!Number.isInteger(y) || y < 2020 || y > 2035 || !Number.isInteger(m) || m < 1 || m > 12) {
+      throw new Error('祈禱會年月參數格式不正確');
+    }
     const map = getAllPrayerRecordsMap();
     const rows = [];
     for (const r of map.values()) {
@@ -1211,9 +1214,16 @@ export const localEngine = {
     return computePrayerStats(Array.from(map.values()), year);
   },
 
+  async adminUpdatePrayerRecord(payload) {
+    checkAdminAuth();
+    return this.submitPrayerAttendance(payload);
+  },
+
   async downloadAdminPrayerXlsx(year) {
     checkAdminAuth();
-    const y = Number(year) || getHongKongToday().year;
+    const hk = getHongKongToday();
+    const rawY = Number(year) || hk.year;
+    const y = rawY >= 2020 && rawY <= 2035 ? rawY : hk.year;
     const map = getAllPrayerRecordsMap();
     const rows = Array.from(map.values()).filter((r) => r.year === y);
     const xlsxBytes = buildPrayerWorkbookXlsx({ year: y, records: rows });
@@ -1232,7 +1242,9 @@ export const localEngine = {
 
   async downloadAdminPrayerCsv(year) {
     checkAdminAuth();
-    const y = Number(year) || getHongKongToday().year;
+    const hk = getHongKongToday();
+    const rawY = Number(year) || hk.year;
+    const y = rawY >= 2020 && rawY <= 2035 ? rawY : hk.year;
     const map = getAllPrayerRecordsMap();
     const rows = Array.from(map.values()).filter((r) => r.year === y);
     const csv = buildPrayerCsv({ year: y, records: rows });

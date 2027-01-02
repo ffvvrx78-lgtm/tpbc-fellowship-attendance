@@ -16,9 +16,14 @@ const SAVED_FELLOWSHIP_KEY = 'tpbc_saved_fellowship_id';
 
 function detectPrayerRoute() {
   if (typeof window === 'undefined') return false;
-  const cleanPath = window.location.pathname.replace(/\/+$/, '');
-  const hash = window.location.hash || '';
-  return cleanPath === '/prayer' || cleanPath.endsWith('/prayer') || hash.startsWith('#/prayer');
+  const cleanPath = window.location.pathname.replace(/\/+$/, '').toLowerCase();
+  const hash = (window.location.hash || '').toLowerCase();
+  return (
+    cleanPath === '/prayer' ||
+    cleanPath.endsWith('/prayer') ||
+    cleanPath.includes('/prayer/') ||
+    hash.startsWith('#/prayer')
+  );
 }
 
 export default function App() {

@@ -38,6 +38,13 @@ async function copyText(text) {
   ta.remove();
 }
 
+function normalizeDigitInput(val) {
+  return String(val || '')
+    .replace(/[０-９]/g, (c) => String.fromCharCode(c.charCodeAt(0) - 0xfee0))
+    .replace(/[^\d]/g, '')
+    .slice(0, 4);
+}
+
 export default function AdminPrayerPanel() {
   const initialTarget = getCurrentPrayerYearMonthWeek();
   const hkNow = getHongKongToday();
@@ -59,10 +66,11 @@ export default function AdminPrayerPanel() {
   const [editCount, setEditCount] = useState('');
   const [editNote, setEditNote] = useState('');
   const [savingCell, setSavingCell] = useState(false);
+  const [confirmClearCell, setConfirmClearCell] = useState(false);
   const [cellError, setCellError] = useState('');
 
   // Excel / CSV 匯出與線上 Google 試算表同步
-  const [exportYear, setExportYear] = useState(2026);
+  const [exportYear, setExportYear] = useState(Math.min(Math.max(initialTarget.year, 2024), 2035));
   const [exporting, setExporting] = useState('');
   const [toolError, setToolError] = useState('');
   const [toolSuccess, setToolSuccess] = useState('');
@@ -75,6 +83,7 @@ export default function AdminPrayerPanel() {
   const [loadingPreview, setLoadingPreview] = useState(false);
   const [syncMode, setSyncMode] = useState('fill_empty');
   const [applyingSync, setApplyingSync] = useState(false);
+  const initializedToolsRef = useRef(false);
 
   const prayerUrl =
     typeof window !== 'undefined'
@@ -87,6 +96,7 @@ export default function AdminPrayerPanel() {
     const id = ++reqRef.current;
     setLoadingMonth(true);
     setBoardError('');
+    setMonthData(null);
     try {
       const data = await api.getPrayerMonth(y, m);
       if (reqRef.current === id) setMonthData(data);
@@ -101,19 +111,38 @@ export default function AdminPrayerPanel() {
     loadMonth(year, month);
   }, [year, month, loadMonth]);
 
+  // 進入「匯出與試算表同步」分頁時自動帶出後端已儲存的自訂試算表網址（免重覆輸入）
+  useEffect(() => {
+    if (subTab !== 'tools' || initializedToolsRef.current || IS_STATIC_DEMO) return;
+    initializedToolsRef.current = true;
+    setLoadingTabs(true);
+    api
+      .adminGetPrayerSheetTabs('')
+      .then((res) => {
+        if (res.sheetUrl) setSheetUrl(res.sheetUrl);
+        const tabs = res.tabs || [];
+        setSheetTabs(tabs);
+        if (tabs.length > 0) setSelectedTabGid(tabs[0].gid);
+      })
+      .catch(() => {
+        // 靜默回退至預設連結，待管理員主動點讀取再報錯
+      })
+      .finally(() => setLoadingTabs(false));
+  }, [subTab]);
+
   useEffect(() => {
     if (!editingCell) return;
     const prev = document.body.style.overflow;
     document.body.style.overflow = 'hidden';
     const onKey = (e) => {
-      if (e.key === 'Escape') setEditingCell(null);
+      if (e.key === 'Escape' && !savingCell) setEditingCell(null);
     };
     window.addEventListener('keydown', onKey);
     return () => {
       document.body.style.overflow = prev;
       window.removeEventListener('keydown', onKey);
     };
-  }, [editingCell]);
+  }, [editingCell, savingCell]);
 
   const handleCopyPrayerUrl = async () => {
     try {
@@ -141,6 +170,7 @@ export default function AdminPrayerPanel() {
   };
 
   const openCellEditor = (row, cell) => {
+    setConfirmClearCell(false);
     setEditingCell({
       sessionKey: row.key,
       sessionName: row.name,
@@ -172,6 +202,10 @@ export default function AdminPrayerPanel() {
   const handleSaveCell = async (overrideStatus = null) => {
     if (!editingCell) return;
     const status = overrideStatus || editMode;
+    if (status === 'clear' && !confirmClearCell) {
+      setConfirmClearCell(true);
+      return;
+    }
     setCellError('');
 
     let parsedCount = null;
@@ -188,7 +222,7 @@ export default function AdminPrayerPanel() {
 
     setSavingCell(true);
     try {
-      const res = await api.submitPrayerAttendance({
+      const res = await api.adminUpdatePrayerRecord({
         sessionKey: editingCell.sessionKey,
         year,
         month,
@@ -199,6 +233,7 @@ export default function AdminPrayerPanel() {
       });
       if (res.monthState) setMonthData(res.monthState);
       setRefreshCharts((n) => n + 1);
+      setConfirmClearCell(false);
       setEditingCell(null);
     } catch (err) {
       setCellError(err.message || '儲存失敗');
@@ -304,8 +339,9 @@ export default function AdminPrayerPanel() {
     }
   };
 
-  const weeks = monthData?.weeks || [];
-  const rows = monthData?.rows || [];
+  const isMonthSynced = Boolean(monthData && monthData.year === year && monthData.month === month);
+  const weeks = isMonthSynced ? monthData.weeks || [] : [];
+  const rows = isMonthSynced ? monthData.rows || [] : [];
   const exportYearOptions = Array.from(
     new Set([2024, 2025, 2026, hkNow.year, hkNow.year + 1].filter((y) => y >= 2024 && y <= 2035))
   ).sort((a, b) => b - a);
@@ -417,88 +453,101 @@ export default function AdminPrayerPanel() {
             </div>
           )}
 
-          {loadingMonth && !monthData ? (
+          {loadingMonth || !isMonthSynced ? (
             <div className="py-8 text-center text-xs text-[#6B7C79]">載入祈禱會資料中...</div>
           ) : (
-            <div className="overflow-x-auto -mx-1 px-1">
-              <table className="w-full text-xs border-collapse min-w-[520px]">
-                <thead>
-                  <tr className="bg-[#F4F1EA] text-[#4A5B58]">
-                    <th className="py-2.5 px-2.5 text-left rounded-l-xl font-bold">祈禱會場次</th>
-                    {weeks.map((w) => (
-                      <th key={w.week} className="py-2 px-1.5 text-center font-bold">
-                        <div>Week {w.week}</div>
-                        <div className="font-num text-[10px] font-extrabold text-[#1F6E5C]">
-                          ({w.wedLabel} 週三起)
-                        </div>
+            <>
+              <div className="overflow-x-auto -mx-1 px-1">
+                <table className="w-full text-xs border-collapse min-w-[500px]">
+                  <thead>
+                    <tr className="bg-[#F4F1EA] text-[#4A5B58]">
+                      <th className="sticky left-0 z-10 bg-[#F4F1EA] py-2.5 px-2.5 text-left rounded-l-xl font-bold">
+                        祈禱會場次
                       </th>
-                    ))}
-                    <th className="py-2.5 px-2.5 text-right rounded-r-xl font-extrabold">本月平均</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-[#F0ECE4]">
-                  {rows.map((row) => (
-                    <tr
-                      key={row.key}
-                      className={row.isBig ? 'bg-amber-50/45' : 'hover:bg-[#FAF8F4]'}
-                    >
-                      <td className="py-2.5 px-2.5 font-extrabold text-[#1E2B2A] whitespace-nowrap">
-                        <span className="inline-flex items-center gap-1.5">
-                          <span
-                            className="w-2.5 h-2.5 rounded-full shrink-0"
-                            style={{ backgroundColor: row.color }}
-                          />
-                          <span>{row.name}</span>
-                        </span>
-                      </td>
-                      {row.cells.map((cell) => (
-                        <td key={cell.week} className="py-1.5 px-1 text-center">
-                          <button
-                            type="button"
-                            onClick={() => openCellEditor(row, cell)}
-                            className={`w-full min-h-[36px] px-1.5 rounded-xl font-num text-xs font-extrabold transition ${
-                              cell.status === 'normal' && cell.count !== null
-                                ? row.isBig
-                                  ? 'bg-amber-100 text-amber-900 hover:bg-amber-200'
-                                  : 'bg-[#EDF7F4] text-[#1F6E5C] hover:bg-[#D7EEE7]'
+                      {weeks.map((w) => (
+                        <th key={w.week} className="py-2 px-1.5 text-center font-bold">
+                          <div>Week {w.week}</div>
+                          <div className="font-num text-[10px] font-extrabold text-[#1F6E5C]">
+                            {w.isExtraHistorical ? '(舊制)' : `(${w.wedLabel} 週三起)`}
+                          </div>
+                        </th>
+                      ))}
+                      <th className="py-2.5 px-2.5 text-right rounded-r-xl font-extrabold">本月平均</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-[#F0ECE4]">
+                    {rows.map((row) => (
+                      <tr
+                        key={row.key}
+                        className={row.isBig ? 'bg-amber-50/45' : 'hover:bg-[#FAF8F4]'}
+                      >
+                        <td
+                          className={`sticky left-0 z-10 py-2.5 px-2.5 font-extrabold text-[#1E2B2A] whitespace-nowrap ${
+                            row.isBig ? 'bg-[#FFFBEB]' : 'bg-white'
+                          }`}
+                        >
+                          <span className="inline-flex items-center gap-1.5">
+                            <span
+                              className="w-2.5 h-2.5 rounded-full shrink-0"
+                              style={{ backgroundColor: row.color }}
+                            />
+                            <span>{row.name}</span>
+                          </span>
+                        </td>
+                        {row.cells.map((cell) => (
+                          <td key={cell.week} className="py-1.5 px-1 text-center">
+                            <button
+                              type="button"
+                              onClick={() => openCellEditor(row, cell)}
+                              className={`w-full min-h-[36px] px-1.5 rounded-xl font-num text-xs font-extrabold transition ${
+                                cell.status === 'normal' && cell.count !== null
+                                  ? row.isBig
+                                    ? 'bg-amber-100 text-amber-900 hover:bg-amber-200'
+                                    : 'bg-[#EDF7F4] text-[#1F6E5C] hover:bg-[#D7EEE7]'
+                                  : cell.status
+                                  ? 'bg-rose-50 text-rose-700 text-[11px] hover:bg-rose-100'
+                                  : 'bg-[#F7F5F0] text-[#B3BEB9] hover:bg-[#ECE8DE]'
+                              }`}
+                              title={`${row.name} · ${cell.dateLabel}`}
+                            >
+                              {cell.status === 'normal' && cell.count !== null
+                                ? cell.count
                                 : cell.status
-                                ? 'bg-rose-50 text-rose-700 text-[11px] hover:bg-rose-100'
-                                : 'bg-[#F7F5F0] text-[#B3BEB9] hover:bg-[#ECE8DE]'
-                            }`}
-                            title={`${row.name} · ${cell.dateLabel}`}
-                          >
-                            {cell.status === 'normal' && cell.count !== null
-                              ? cell.count
-                              : cell.status
-                              ? (cell.note || '暫停').slice(0, 5)
-                              : '—'}
-                          </button>
+                                ? (cell.note || '暫停').slice(0, 5)
+                                : '—'}
+                            </button>
+                          </td>
+                        ))}
+                        <td className="py-2.5 px-2.5 text-right font-num font-extrabold text-[#1E2B2A]">
+                          {row.monthAvg ?? '—'}
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                  <tfoot>
+                    <tr className="border-t-2 border-[#E5DFD2] bg-[#FAF8F4]">
+                      <td className="sticky left-0 z-10 bg-[#FAF8F4] py-2.5 px-2.5 font-extrabold text-[#1F6E5C]">
+                        Weekly Total
+                      </td>
+                      {(monthData?.weeklyTotals || []).map((wt) => (
+                        <td
+                          key={wt.week}
+                          className="py-2.5 px-1 text-center font-num font-extrabold text-[#1F6E5C]"
+                        >
+                          {wt.allTotal ?? '—'}
                         </td>
                       ))}
-                      <td className="py-2.5 px-2.5 text-right font-num font-extrabold text-[#1E2B2A]">
-                        {row.monthAvg ?? '—'}
+                      <td className="py-2.5 px-2.5 text-right font-num font-extrabold text-[#1F6E5C]">
+                        {monthData?.summary?.regularAvgSum ?? '—'}
                       </td>
                     </tr>
-                  ))}
-                </tbody>
-                <tfoot>
-                  <tr className="border-t-2 border-[#E5DFD2] bg-[#FAF8F4]">
-                    <td className="py-2.5 px-2.5 font-extrabold text-[#1F6E5C]">Weekly Total</td>
-                    {(monthData?.weeklyTotals || []).map((wt) => (
-                      <td
-                        key={wt.week}
-                        className="py-2.5 px-1 text-center font-num font-extrabold text-[#1F6E5C]"
-                      >
-                        {wt.allTotal > 0 ? wt.allTotal : '—'}
-                      </td>
-                    ))}
-                    <td className="py-2.5 px-2.5 text-right font-num font-extrabold text-[#1F6E5C]">
-                      {monthData?.summary?.regularAvgSum || '—'}
-                    </td>
-                  </tr>
-                </tfoot>
-              </table>
-            </div>
+                  </tfoot>
+                </table>
+              </div>
+              <p className="text-[11px] text-[#7A8A87]">
+                註：Weekly Total 為當週全場次人數合計（含大祈禱會）；右下角數值為週間四場月均合計。
+              </p>
+            </>
           )}
         </div>
       )}
@@ -584,7 +633,7 @@ export default function AdminPrayerPanel() {
                 value={sheetUrl}
                 onChange={(e) => setSheetUrl(e.target.value)}
                 placeholder="貼上 Google 祈禱會試算表連結"
-                className="flex-1 px-3 py-2 rounded-xl border border-[#D9D3C7] text-xs bg-[#FCFBF8] text-[#1E2B2A]"
+                className="flex-1 px-3 py-2 rounded-xl border border-[#D9D3C7] text-[16px] sm:text-xs bg-[#FCFBF8] text-[#1E2B2A]"
               />
               <button
                 type="button"
@@ -703,10 +752,18 @@ export default function AdminPrayerPanel() {
       {editingCell &&
         createPortal(
           <div
+            role="dialog"
+            aria-modal="true"
             className="fixed inset-0 z-50 bg-black/45 backdrop-blur-[2px] flex items-end sm:items-center justify-center p-0 sm:p-4"
-            onClick={() => setEditingCell(null)}
+            onClick={() => {
+              if (!savingCell) setEditingCell(null);
+            }}
           >
-            <div
+            <form
+              onSubmit={(e) => {
+                e.preventDefault();
+                handleSaveCell();
+              }}
               className="w-full sm:max-w-md bg-white rounded-t-[28px] sm:rounded-[26px] p-5 shadow-2xl animate-sheet-in sm:animate-pop-in space-y-4"
               onClick={(e) => e.stopPropagation()}
             >
@@ -716,14 +773,15 @@ export default function AdminPrayerPanel() {
                     {editingCell.sessionName}
                   </div>
                   <div className="text-xs font-bold text-[#1F6E5C] mt-0.5">
-                    {year} 年 {month} 月 · 第 {editingCell.week} 週（{editingCell.wedLabel} 週三起）
+                    {year} 年 {month} 月 · 第 {editingCell.week} 週（{editingCell.wedLabel === '舊制' ? '舊制紀錄' : `${editingCell.wedLabel} 週三起`}）
                     {editingCell.dateLabel ? ` · ${editingCell.dateLabel}` : ''}
                   </div>
                 </div>
                 <button
                   type="button"
+                  disabled={savingCell}
                   onClick={() => setEditingCell(null)}
-                  className="w-8 h-8 rounded-full bg-[#F4F1EA] flex items-center justify-center text-[#5C6E6B]"
+                  className="w-8 h-8 rounded-full bg-[#F4F1EA] flex items-center justify-center text-[#5C6E6B] disabled:opacity-40"
                 >
                   <X className="w-4 h-4" />
                 </button>
@@ -740,6 +798,7 @@ export default function AdminPrayerPanel() {
                     type="button"
                     onClick={() => {
                       setEditMode(m.id);
+                      setConfirmClearCell(false);
                       if (m.id === 'suspended' && !editNote.trim()) setEditNote('暫停');
                     }}
                     className={`py-2 rounded-lg text-xs font-bold transition ${
@@ -758,9 +817,8 @@ export default function AdminPrayerPanel() {
                     inputMode="numeric"
                     pattern="[0-9]*"
                     value={editCount}
-                    onChange={(e) => setEditCount(e.target.value.replace(/[^\d]/g, ''))}
+                    onChange={(e) => setEditCount(normalizeDigitInput(e.target.value))}
                     placeholder="輸入出席人數（整數）"
-                    autoFocus
                     className="w-full h-12 px-4 rounded-2xl border-2 border-[#D9D3C7] focus:border-[#1F6E5C] focus:outline-none text-center font-num text-xl font-extrabold text-[#1E2B2A]"
                   />
                   <input
@@ -769,7 +827,7 @@ export default function AdminPrayerPanel() {
                     onChange={(e) => setEditNote(e.target.value)}
                     maxLength={80}
                     placeholder="可選備註（留空即可）"
-                    className="w-full px-3.5 py-2.5 rounded-xl border border-[#E5DFD2] text-xs"
+                    className="w-full px-3.5 py-2.5 rounded-xl border border-[#E5DFD2] text-[16px] sm:text-xs"
                   />
                 </div>
               ) : (
@@ -779,7 +837,7 @@ export default function AdminPrayerPanel() {
                   onChange={(e) => setEditNote(e.target.value)}
                   maxLength={80}
                   placeholder="輸入暫停原因或特別備註（例：公假休息）"
-                  className="w-full px-3.5 py-3 rounded-xl border-2 border-[#D9D3C7] text-sm font-semibold"
+                  className="w-full px-3.5 py-3 rounded-xl border-2 border-[#D9D3C7] text-[16px] sm:text-sm font-semibold"
                 />
               )}
 
@@ -791,9 +849,8 @@ export default function AdminPrayerPanel() {
 
               <div className="flex items-center gap-2 pt-1">
                 <button
-                  type="button"
+                  type="submit"
                   disabled={savingCell}
-                  onClick={() => handleSaveCell()}
                   className="flex-1 h-11 rounded-2xl bg-[#1F6E5C] hover:bg-[#18594A] disabled:opacity-50 text-white text-sm font-extrabold transition"
                 >
                   {savingCell ? '儲存中...' : '儲存變更'}
@@ -803,14 +860,18 @@ export default function AdminPrayerPanel() {
                     type="button"
                     disabled={savingCell}
                     onClick={() => handleSaveCell('clear')}
-                    className="h-11 px-3.5 rounded-2xl bg-rose-50 border border-rose-200 text-rose-700 hover:bg-rose-100 text-xs font-bold flex items-center gap-1 transition"
+                    className={`h-11 px-3.5 rounded-2xl border text-xs font-extrabold flex items-center gap-1 transition ${
+                      confirmClearCell
+                        ? 'bg-rose-600 border-rose-600 text-white'
+                        : 'bg-rose-50 border-rose-200 text-rose-700 hover:bg-rose-100'
+                    }`}
                   >
                     <Trash2 className="w-4 h-4" />
-                    <span>清除</span>
+                    <span>{confirmClearCell ? '再按確認' : '清除'}</span>
                   </button>
                 )}
               </div>
-            </div>
+            </form>
           </div>,
           document.body
         )}

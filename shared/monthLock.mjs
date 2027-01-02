@@ -9,7 +9,9 @@ export function formatYearMonthKey(year, month) {
 }
 
 export function getHongKongToday(nowMs = Date.now()) {
-  const hk = new Date(nowMs + 8 * 60 * 60 * 1000);
+  const numericMs = nowMs instanceof Date ? nowMs.getTime() : Number(nowMs);
+  const safeMs = Number.isFinite(numericMs) ? numericMs : Date.now();
+  const hk = new Date(safeMs + 8 * 60 * 60 * 1000);
   return {
     year: hk.getUTCFullYear(),
     month: hk.getUTCMonth() + 1,

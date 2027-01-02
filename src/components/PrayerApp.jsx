@@ -1,4 +1,5 @@
 import React, { useState, useEffect, useCallback, useRef } from 'react';
+import { createPortal } from 'react-dom';
 import {
   ClipboardCheck,
   TrendingUp,
@@ -12,6 +13,8 @@ import {
   RotateCcw,
   Trash2,
   HeartHandshake,
+  PencilLine,
+  X,
 } from 'lucide-react';
 import { api } from '../api.js';
 import {
@@ -22,6 +25,13 @@ import { parseStrictCount } from '../../shared/monthLock.mjs';
 import PrayerCharts from './PrayerCharts.jsx';
 
 const SUSPENDED_PRESETS = ['暫停', '公假休息', '教會特別聚會', '惡劣天氣暫停'];
+
+function normalizeDigitInput(val) {
+  return String(val || '')
+    .replace(/[０-９]/g, (c) => String.fromCharCode(c.charCodeAt(0) - 0xfee0))
+    .replace(/[^\d]/g, '')
+    .slice(0, 4);
+}
 
 export default function PrayerApp() {
   const initialTarget = getCurrentPrayerYearMonthWeek();
@@ -40,17 +50,22 @@ export default function PrayerApp() {
   const [noteInput, setNoteInput] = useState('');
   const [submitting, setSubmitting] = useState(false);
   const [submitError, setSubmitError] = useState('');
+  const [confirmClear, setConfirmClear] = useState(false);
+  const [editorFlash, setEditorFlash] = useState(false);
   const [celebration, setCelebration] = useState(null);
   const [chartsRefresh, setChartsRefresh] = useState(0);
 
   const formCardRef = useRef(null);
   const countInputRef = useRef(null);
   const reqRef = useRef(0);
+  const flashTimerRef = useRef(null);
 
   const loadMonth = useCallback(async (y, m) => {
     const id = ++reqRef.current;
     setLoadingMonth(true);
     setMonthError('');
+    setMonthData(null);
+    setConfirmClear(false);
     try {
       const data = await api.getPrayerMonth(y, m);
       if (reqRef.current === id) {
@@ -71,7 +86,8 @@ export default function PrayerApp() {
 
   // 切換場次、週次或載入月份後，自動帶入該格現有紀錄以便教牧即時修改
   useEffect(() => {
-    if (!monthData) return;
+    setConfirmClear(false);
+    if (!monthData || monthData.year !== year || monthData.month !== month) return;
     const validWeeks = monthData.weeks || [];
     if (validWeeks.length > 0 && !validWeeks.some((w) => w.week === selectedWeek)) {
       setSelectedWeek(validWeeks[validWeeks.length - 1].week);
@@ -97,13 +113,38 @@ export default function PrayerApp() {
       setNoteInput(cell.note || '');
     }
     setSubmitError('');
-  }, [monthData, selectedSession, selectedWeek]);
+  }, [monthData, year, month, selectedSession, selectedWeek]);
+
+  // 二段清除確認 4 秒自動復原
+  useEffect(() => {
+    if (!confirmClear) return;
+    const t = setTimeout(() => setConfirmClear(false), 4000);
+    return () => clearTimeout(t);
+  }, [confirmClear]);
+
+  // 慶祝彈窗開啟時鎖定背景捲動並支援 Escape 關閉
+  useEffect(() => {
+    if (!celebration) return;
+    const prev = document.body.style.overflow;
+    document.body.style.overflow = 'hidden';
+    const onKey = (e) => {
+      if (e.key === 'Escape') setCelebration(null);
+    };
+    window.addEventListener('keydown', onKey);
+    return () => {
+      document.body.style.overflow = prev;
+      window.removeEventListener('keydown', onKey);
+    };
+  }, [celebration]);
+
+  useEffect(() => () => clearTimeout(flashTimerRef.current), []);
+
+  const isMonthSynced = Boolean(monthData && monthData.year === year && monthData.month === month);
 
   const handleSelectSession = (sessionKey) => {
     setSelectedSession(sessionKey);
-    setCelebration(null);
-    // 若點選「每月大祈禱會」，該月若第 2 週存在且目前未在編輯其他已填週，貼心預設第 2 週
-    if (sessionKey === 'monthly_big' && monthData?.weeks?.some((w) => w.week === 2)) {
+    setConfirmClear(false);
+    if (sessionKey === 'monthly_big' && isMonthSynced && monthData?.weeks?.some((w) => w.week === 2)) {
       const bigRow = monthData.rows?.find((r) => r.key === 'monthly_big');
       const curHasVal = bigRow?.cells?.find((c) => c.week === selectedWeek)?.status;
       if (!curHasVal) {
@@ -113,7 +154,6 @@ export default function PrayerApp() {
   };
 
   const shiftMonth = (delta) => {
-    setCelebration(null);
     let nextM = month + delta;
     let nextY = year;
     if (nextM < 1) {
@@ -130,7 +170,6 @@ export default function PrayerApp() {
 
   const jumpToCurrentWeek = () => {
     const cur = getCurrentPrayerYearMonthWeek();
-    setCelebration(null);
     setYear(cur.year);
     setMonth(cur.month);
     setSelectedWeek(cur.week);
@@ -144,6 +183,7 @@ export default function PrayerApp() {
 
   const handleSubmit = async (e) => {
     e.preventDefault();
+    if (!isMonthSynced) return;
     setSubmitError('');
 
     let parsedCount = null;
@@ -171,6 +211,7 @@ export default function PrayerApp() {
       });
       if (res.monthState) setMonthData(res.monthState);
       setChartsRefresh((n) => n + 1);
+      setConfirmClear(false);
       const sessionObj = PRAYER_SESSIONS.find((s) => s.key === selectedSession);
       const weekObj = (res.monthState?.weeks || monthData?.weeks || []).find(
         (w) => w.week === selectedWeek
@@ -193,6 +234,11 @@ export default function PrayerApp() {
   };
 
   const handleClearCell = async () => {
+    if (!isMonthSynced) return;
+    if (!confirmClear) {
+      setConfirmClear(true);
+      return;
+    }
     setSubmitError('');
     setSubmitting(true);
     try {
@@ -205,7 +251,7 @@ export default function PrayerApp() {
       });
       if (res.monthState) setMonthData(res.monthState);
       setChartsRefresh((n) => n + 1);
-      setCelebration(null);
+      setConfirmClear(false);
       setCountInput('');
       setNoteInput('');
       setEntryMode('normal');
@@ -216,18 +262,26 @@ export default function PrayerApp() {
     }
   };
 
-  const handleTapTableCell = (sessionKey, weekNum) => {
+  const handleTapTableCell = (sessionKey, weekNum, cell) => {
+    if (!isMonthSynced) return;
     setSelectedSession(sessionKey);
     setSelectedWeek(weekNum);
-    setCelebration(null);
-    formCardRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
-    setTimeout(() => {
-      if (countInputRef.current) countInputRef.current.focus({ preventScroll: true });
-    }, 260);
+    setConfirmClear(false);
+    setEditorFlash(true);
+    clearTimeout(flashTimerRef.current);
+    flashTimerRef.current = setTimeout(() => setEditorFlash(false), 950);
+
+    formCardRef.current?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+    // 僅在空格或正常聚會模式時才聚焦數字輸入框，避免焦點錯誤落到已卸載元素
+    if (!cell?.status || cell.status === 'normal') {
+      setTimeout(() => {
+        if (countInputRef.current) countInputRef.current.focus({ preventScroll: true });
+      }, 220);
+    }
   };
 
-  const weeks = monthData?.weeks || [];
-  const rows = monthData?.rows || [];
+  const weeks = isMonthSynced ? monthData.weeks || [] : [];
+  const rows = isMonthSynced ? monthData.rows || [] : [];
   const activeSessionObj = PRAYER_SESSIONS.find((s) => s.key === selectedSession) || PRAYER_SESSIONS[1];
   const activeRow = rows.find((r) => r.key === selectedSession);
   const activeCell = activeRow?.cells?.find((c) => c.week === selectedWeek);
@@ -239,11 +293,11 @@ export default function PrayerApp() {
     <div className="min-h-[100dvh] flex flex-col bg-[#FAF8F4]">
       {/* 教牧專用祈禱會頂部導航（完全獨立於團契介面，不顯示團契或同工姓名） */}
       <header className="sticky top-0 z-30 bg-[#FAF8F4]/92 backdrop-blur-md border-b border-[#E5DFD2]">
-        <div className="mx-auto px-4 h-14 max-w-[920px] flex items-center justify-between gap-2">
+        <div className="mx-auto px-3.5 sm:px-4 h-14 max-w-[920px] flex items-center justify-between gap-2">
           <button
             type="button"
             onClick={() => setActiveTab('report')}
-            className="flex items-center gap-2.5 text-left shrink-0"
+            className="flex items-center gap-2 text-left shrink-0"
           >
             <div className="w-9 h-9 rounded-xl bg-gradient-to-br from-[#2B4C7E] to-[#1F6E5C] flex items-center justify-center shadow-xs shrink-0">
               <HeartHandshake className="w-5 h-5 text-amber-200" />
@@ -303,55 +357,53 @@ export default function PrayerApp() {
       </header>
 
       <main
-        className={`flex-1 min-w-0 w-full mx-auto px-4 pt-5 pb-28 sm:pb-12 ${
-          activeTab === 'charts' ? 'max-w-[920px]' : 'max-w-[580px]'
+        className={`flex-1 min-w-0 w-full mx-auto px-3 sm:px-4 pt-3.5 sm:pt-5 pb-28 sm:pb-12 ${
+          activeTab === 'charts' ? 'max-w-[920px]' : 'max-w-[620px]'
         }`}
       >
         {activeTab === 'report' ? (
-          <div className="space-y-4 animate-step-in">
-            {/* 頂部問候與週三起計規則提示 */}
-            <div className="bg-gradient-to-br from-[#1F3A52] via-[#1F5660] to-[#1F6E5C] text-white rounded-[26px] p-4 sm:p-5 shadow-md">
-              <div className="flex items-start justify-between gap-2">
-                <div>
-                  <div className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-white/15 text-[11px] font-bold text-amber-200 mb-2">
-                    <CalendarDays className="w-3.5 h-3.5" />
-                    <span>每週週三起計 · 教牧隨時可修改</span>
-                  </div>
-                  <h1 className="text-lg sm:text-xl font-extrabold leading-snug">
-                    平安，請填報祈禱會出席人數
-                  </h1>
-                  <p className="text-xs text-white/80 mt-1">
-                    點選場次與週次即可快速填寫或更新，系統自動對齊每週週三日期。
-                  </p>
+          <div className="space-y-3.5 animate-step-in">
+            {/* 精簡頂部問候與月份切換器（讓一覽表首屏立即可見） */}
+            <div className="bg-gradient-to-br from-[#1F3A52] via-[#1F5660] to-[#1F6E5C] text-white rounded-[24px] p-3.5 sm:p-4 shadow-md">
+              <div className="flex items-center justify-between gap-2 mb-2.5">
+                <div className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full bg-white/15 text-[11px] font-bold text-amber-200">
+                  <CalendarDays className="w-3.5 h-3.5 shrink-0" />
+                  <span>每週週三起計 · 教牧隨時可修改</span>
                 </div>
+                {isMonthSynced && (
+                  <span className="text-[11px] text-white/80 font-semibold font-num">
+                    已填 {monthData.summary?.filledCount ?? 0} 格
+                  </span>
+                )}
               </div>
 
-              {/* 月份切換列 */}
-              <div className="mt-4 bg-white/12 backdrop-blur-xs rounded-2xl p-2 flex items-center justify-between">
+              <div className="bg-white/12 backdrop-blur-xs rounded-2xl p-1.5 flex items-center justify-between">
                 <button
                   type="button"
                   onClick={() => shiftMonth(-1)}
                   disabled={year <= 2024 && month <= 1}
-                  className="w-10 h-10 rounded-xl bg-white/10 hover:bg-white/20 disabled:opacity-35 flex items-center justify-center transition"
+                  className="w-9 h-9 rounded-xl bg-white/10 hover:bg-white/20 disabled:opacity-35 flex items-center justify-center transition"
                   aria-label="上一個月"
                 >
                   <ChevronLeft className="w-5 h-5" />
                 </button>
                 <div className="text-center">
                   <div className="font-num text-base sm:text-lg font-extrabold tracking-tight">
-                    {year} 年 {month} 月
+                    {year} 年 {month} 月祈禱會
                   </div>
                   <div className="text-[11px] text-amber-200/95 font-semibold">
                     {weeks.length > 0
                       ? `本月共 ${weeks.length} 週（${weeks[0].wedLabel} 週三起）`
-                      : '計算週次中...'}
+                      : loadingMonth
+                      ? '載入週次中...'
+                      : '準備中'}
                   </div>
                 </div>
                 <button
                   type="button"
                   onClick={() => shiftMonth(1)}
                   disabled={year >= 2035 && month >= 12}
-                  className="w-10 h-10 rounded-xl bg-white/10 hover:bg-white/20 disabled:opacity-35 flex items-center justify-center transition"
+                  className="w-9 h-9 rounded-xl bg-white/10 hover:bg-white/20 disabled:opacity-35 flex items-center justify-center transition"
                   aria-label="下一個月"
                 >
                   <ChevronRight className="w-5 h-5" />
@@ -365,144 +417,244 @@ export default function PrayerApp() {
               </div>
             )}
 
-            {/* 報數成功祝福卡 */}
-            {celebration && (
-              <div className="bg-white rounded-[26px] border-2 border-[#1F6E5C]/30 p-5 shadow-md animate-pop-in">
-                <div className="flex items-start gap-3">
-                  <div className="w-12 h-12 rounded-2xl bg-[#E8F4F0] text-[#1F6E5C] flex items-center justify-center shrink-0">
-                    <Check className="w-6 h-6 stroke-[2.8]" />
-                  </div>
-                  <div className="min-w-0 flex-1">
-                    <div className="text-base font-extrabold text-[#1E2B2A]">
-                      {celebration.message}
-                    </div>
-                    <div className="text-xs font-bold text-[#1F6E5C] mt-0.5">
-                      {celebration.sessionName} · {celebration.weekLabel}
-                      {celebration.dateLabel ? ` · ${celebration.dateLabel}` : ''} →{' '}
-                      {celebration.summaryText}
-                    </div>
-                    {celebration.verse && (
-                      <div className="mt-2.5 bg-[#FAF8F4] rounded-xl p-2.5 border border-[#EAE4D8] text-xs text-[#4C5E5B] leading-relaxed">
-                        「{celebration.verse.text}」
-                        <span className="block text-[11px] font-bold text-[#7A8A87] mt-1">
-                          —— {celebration.verse.ref}
-                        </span>
-                      </div>
-                    )}
-                    <div className="mt-3 flex flex-wrap gap-2">
-                      <button
-                        type="button"
-                        onClick={() => setCelebration(null)}
-                        className="px-3.5 py-2 rounded-xl bg-[#1F6E5C] text-white text-xs font-bold hover:bg-[#19594A] transition"
-                      >
-                        繼續填報其他場次
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => setActiveTab('charts')}
-                        className="px-3.5 py-2 rounded-xl bg-[#F4F1EA] text-[#1E2B2A] text-xs font-bold hover:bg-[#E9E4D8] transition"
-                      >
-                        查看祈禱會圖表
-                      </button>
-                    </div>
-                  </div>
+            {/* 置頂：本月祈禱會一覽表（直觀總覽全月，手機 360px 零橫向捲動，點格即改） */}
+            <div className="bg-white rounded-[24px] border border-[#E8E3D9] p-3 sm:p-4 shadow-xs">
+              <div className="flex items-center justify-between gap-2 mb-2.5">
+                <div>
+                  <h1 className="text-sm sm:text-[15px] font-extrabold text-[#1E2B2A]">
+                    {year} 年 {month} 月祈禱會一覽表
+                  </h1>
+                  <p className="text-[11px] text-[#6B7C79] mt-0.5">
+                    點擊任意一格即可即時填寫或修改人數（每週由週三起計）
+                  </p>
                 </div>
               </div>
-            )}
 
-            {/* 主填報卡片 */}
+              {loadingMonth && !isMonthSynced ? (
+                <div className="py-8 text-center text-xs text-[#6B7C79]">
+                  正在載入 {year} 年 {month} 月祈禱會紀錄...
+                </div>
+              ) : (
+                <>
+                  <div className="w-full">
+                    <table className="w-full table-fixed text-xs border-collapse">
+                      <thead>
+                        <tr className="bg-[#F4F1EA] text-[#4A5B58]">
+                          <th className="py-2 px-1.5 sm:px-2 text-left rounded-l-xl font-bold w-[52px] sm:w-[88px]">
+                            場次
+                          </th>
+                          {weeks.map((w) => (
+                            <th key={w.week} className="py-1.5 px-0.5 sm:px-1 text-center font-bold">
+                              <div className="text-[11px] sm:text-xs leading-tight">W{w.week}</div>
+                              <div className="font-num text-[9px] sm:text-[10px] font-extrabold text-[#1F6E5C] leading-tight mt-0.5 truncate">
+                                {w.wedLabel}
+                              </div>
+                            </th>
+                          ))}
+                          <th className="py-2 px-1 sm:px-2 text-right rounded-r-xl font-extrabold w-[42px] sm:w-[54px]">
+                            月均
+                          </th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-[#F0ECE4]">
+                        {rows.map((row) => (
+                          <tr
+                            key={row.key}
+                            className={row.isBig ? 'bg-amber-50/45' : 'hover:bg-[#FAF8F4]'}
+                          >
+                            <td className="py-1.5 px-1 sm:px-2 font-extrabold text-[#1E2B2A] whitespace-nowrap">
+                              <span className="inline-flex items-center gap-1 sm:gap-1.5">
+                                <span
+                                  className="w-2 h-2 rounded-full shrink-0"
+                                  style={{ backgroundColor: row.color }}
+                                />
+                                <span className="sm:hidden text-[11px]">
+                                  {row.isBig ? '大祈' : row.shortName}
+                                </span>
+                                <span className="hidden sm:inline text-xs">{row.shortName}</span>
+                              </span>
+                            </td>
+                            {row.cells.map((cell) => {
+                              const isSelected =
+                                selectedSession === row.key && selectedWeek === cell.week;
+                              return (
+                                <td key={cell.week} className="py-1 px-0.5 sm:px-1 text-center">
+                                  <button
+                                    type="button"
+                                    onClick={() => handleTapTableCell(row.key, cell.week, cell)}
+                                    className={`w-full min-h-[34px] px-0.5 rounded-xl font-num text-[11px] sm:text-xs font-extrabold transition active:scale-95 ${
+                                      isSelected
+                                        ? 'bg-[#1F6E5C] text-white ring-2 ring-[#1F6E5C]/35 shadow-2xs'
+                                        : cell.status === 'normal' && cell.count !== null
+                                        ? row.isBig
+                                          ? 'bg-amber-100 text-amber-900 hover:bg-amber-200'
+                                          : 'bg-[#EDF7F4] text-[#1F6E5C] hover:bg-[#D8EFE8]'
+                                        : cell.status
+                                        ? 'bg-rose-50 text-rose-700 text-[10px] hover:bg-rose-100'
+                                        : 'bg-[#F7F5F0] text-[#B3BEB9] hover:bg-[#ECE8DE]'
+                                    }`}
+                                    aria-label={`${row.name} 第${cell.week}週`}
+                                  >
+                                    {cell.status === 'normal' && cell.count !== null
+                                      ? cell.count
+                                      : cell.status
+                                      ? (cell.note || '暫停').slice(0, 2)
+                                      : '—'}
+                                  </button>
+                                </td>
+                              );
+                            })}
+                            <td className="py-1.5 px-1 sm:px-2 text-right font-num text-[11px] sm:text-xs font-extrabold text-[#1E2B2A]">
+                              {row.monthAvg ?? '—'}
+                            </td>
+                          </tr>
+                        ))}
+                      </tbody>
+                      <tfoot>
+                        <tr className="border-t-2 border-[#E5DFD2] bg-[#FAF8F4]">
+                          <td className="py-2 px-1 sm:px-2 font-extrabold text-[#1F6E5C] text-[11px] sm:text-xs whitespace-nowrap">
+                            週合計
+                          </td>
+                          {(monthData?.weeklyTotals || []).map((wt) => (
+                            <td
+                              key={wt.week}
+                              className="py-2 px-0.5 text-center font-num text-[11px] sm:text-xs font-extrabold text-[#1F6E5C]"
+                            >
+                              {wt.allTotal ?? '—'}
+                            </td>
+                          ))}
+                          <td className="py-2 px-1 sm:px-2 text-right font-num text-[11px] sm:text-xs font-extrabold text-[#1F6E5C]">
+                            {monthData?.summary?.regularAvgSum ?? '—'}
+                          </td>
+                        </tr>
+                      </tfoot>
+                    </table>
+                  </div>
+                  <p className="mt-2 text-[10px] text-[#7A8A87] leading-relaxed">
+                    註：「週合計」為當週全部場次總人數（含大祈禱會）；右下角數字為週間四場（週三至週六）月平均合計。
+                  </p>
+                </>
+              )}
+            </div>
+
+            {/* 下方：精簡快速填報／修改區 */}
             <form
               ref={formCardRef}
               onSubmit={handleSubmit}
-              className="bg-white rounded-[26px] border border-[#E8E3D9] p-4 sm:p-5 shadow-xs space-y-5 scroll-mt-16"
+              className={`bg-white rounded-[24px] border p-4 sm:p-5 shadow-xs space-y-4 scroll-mt-16 transition ${
+                editorFlash
+                  ? 'border-[#1F6E5C] ring-2 ring-[#1F6E5C]/25'
+                  : 'border-[#E8E3D9]'
+              }`}
             >
-              {/* 步驟 1：選擇祈禱會場次（不顯示同工姓名） */}
-              <div>
-                <div className="flex items-center justify-between mb-2.5">
-                  <label className="text-xs font-extrabold text-[#1E2B2A] flex items-center gap-1.5">
-                    <span className="w-5 h-5 rounded-full bg-[#1F6E5C] text-white text-[11px] flex items-center justify-center font-num">
-                      1
-                    </span>
-                    <span>選擇祈禱會場次</span>
-                  </label>
-                  <span className="text-[11px] text-[#7A8A87] font-semibold">
-                    {month}月已填 {monthData?.summary?.filledCount ?? 0} 格
-                  </span>
+              {/* 正在編輯目標膠囊 */}
+              <div className="flex flex-wrap items-center justify-between gap-2 pb-3 border-b border-[#F0ECE4]">
+                <div className="flex items-center gap-2 min-w-0">
+                  <div
+                    className="w-8 h-8 rounded-xl flex items-center justify-center shrink-0"
+                    style={{ backgroundColor: activeSessionObj.softBg, color: activeSessionObj.color }}
+                  >
+                    {activeSessionObj.isBig ? (
+                      <Sparkles className="w-4 h-4" />
+                    ) : (
+                      <PencilLine className="w-4 h-4" />
+                    )}
+                  </div>
+                  <div className="min-w-0">
+                    <div className="text-xs font-bold text-[#6B7C79]">
+                      {isEditingExisting ? '正在修改已填紀錄' : '快速填報人數'}
+                    </div>
+                    <div className="text-sm font-extrabold text-[#1E2B2A] truncate">
+                      {activeSessionObj.name} · 第 {selectedWeek} 週
+                    </div>
+                  </div>
                 </div>
+                {activeExactDate && (
+                  <span className="text-[11px] font-extrabold text-[#1F6E5C] bg-[#E8F4F0] px-2.5 py-1 rounded-full whitespace-nowrap">
+                    {activeExactDate}
+                  </span>
+                )}
+              </div>
 
-                {/* 每月大祈禱會置頂強調卡 */}
-                {PRAYER_SESSIONS.filter((s) => s.isBig).map((s) => {
-                  const active = selectedSession === s.key;
-                  const row = rows.find((r) => r.key === s.key);
-                  const reportedVal = row?.cells?.find((c) => c.status === 'normal' && c.count !== null);
-                  return (
-                    <button
-                      key={s.key}
-                      type="button"
-                      onClick={() => handleSelectSession(s.key)}
-                      className={`w-full mb-2.5 p-3.5 rounded-2xl border-2 text-left flex items-center justify-between gap-2 transition active:scale-[0.99] ${
-                        active
-                          ? 'border-amber-500 bg-amber-50/70 shadow-xs'
-                          : 'border-[#EAE4D8] bg-[#FCFBF8] hover:border-amber-300'
-                      }`}
-                    >
-                      <div className="flex items-center gap-2.5 min-w-0">
-                        <div className="w-9 h-9 rounded-xl bg-amber-100 text-amber-800 flex items-center justify-center shrink-0">
-                          <Sparkles className="w-4 h-4" />
-                        </div>
-                        <div className="min-w-0">
-                          <div className="text-sm font-extrabold text-[#1E2B2A]">{s.name}</div>
-                          <div className="text-[11px] text-[#6B7C79] truncate">{s.desc}</div>
-                        </div>
-                      </div>
-                      <span
-                        className={`text-[11px] px-2.5 py-1 rounded-full font-extrabold shrink-0 font-num ${
-                          reportedVal
-                            ? 'bg-amber-600 text-white'
-                            : 'bg-[#F0ECE4] text-[#6B7C79]'
-                        }`}
-                      >
-                        {reportedVal ? `${reportedVal.count} 人` : '未報'}
-                      </span>
-                    </button>
-                  );
-                })}
-
-                {/* 週間四場 2x2 大按鈕 */}
-                <div className="grid grid-cols-2 gap-2">
-                  {PRAYER_SESSIONS.filter((s) => !s.isBig).map((s) => {
+              {/* 緊湊型場次快速切換 */}
+              <div className="space-y-2">
+                <div className="text-[11px] font-bold text-[#6B7C79]">場次</div>
+                <div className="flex flex-wrap gap-1.5">
+                  {PRAYER_SESSIONS.map((s) => {
                     const active = selectedSession === s.key;
                     const row = rows.find((r) => r.key === s.key);
-                    const reported = row?.reportedWeeks || 0;
+                    let badge = null;
+                    if (s.isBig && row) {
+                      const normalBig = row.cells.find((c) => c.status === 'normal' && c.count !== null);
+                      const otherBig = row.cells.find((c) => c.status);
+                      if (normalBig) badge = `${normalBig.count}人`;
+                      else if (otherBig) badge = (otherBig.note || '暫停').slice(0, 4);
+                    }
                     return (
                       <button
                         key={s.key}
                         type="button"
                         onClick={() => handleSelectSession(s.key)}
-                        className={`p-3 rounded-2xl border-2 text-left transition active:scale-[0.98] ${
+                        className={`px-3 py-1.5 rounded-xl text-xs font-extrabold border transition flex items-center gap-1.5 active:scale-95 ${
                           active
-                            ? 'border-[#1F6E5C] bg-[#EDF7F4] shadow-xs'
-                            : 'border-[#EAE4D8] bg-white hover:border-[#C7DDD6]'
+                            ? s.isBig
+                              ? 'bg-amber-600 text-white border-amber-600 shadow-2xs'
+                              : 'bg-[#1F6E5C] text-white border-[#1F6E5C] shadow-2xs'
+                            : 'bg-[#FCFBF8] text-[#1E2B2A] border-[#E5DFD2] hover:border-[#B5CFC7]'
+                        }`}
+                      >
+                        <span
+                          className="w-2 h-2 rounded-full shrink-0"
+                          style={{ backgroundColor: active ? '#FFFFFF' : s.color }}
+                        />
+                        <span>{s.name}</span>
+                        {badge && (
+                          <span
+                            className={`text-[10px] font-num px-1.5 py-0.5 rounded-md ${
+                              active ? 'bg-white/20 text-white' : 'bg-amber-100 text-amber-900'
+                            }`}
+                          >
+                            {badge}
+                          </span>
+                        )}
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+
+              {/* 緊湊型週次快速切換（清楚顯示週三起計日期） */}
+              <div className="space-y-2">
+                <div className="text-[11px] font-bold text-[#6B7C79]">週次（每週由週三起計）</div>
+                <div className="grid grid-cols-2 sm:grid-cols-4 gap-1.5">
+                  {weeks.map((w) => {
+                    const active = selectedWeek === w.week;
+                    const cell = activeRow?.cells?.find((c) => c.week === w.week);
+                    return (
+                      <button
+                        key={w.week}
+                        type="button"
+                        onClick={() => setSelectedWeek(w.week)}
+                        className={`px-2.5 py-2 rounded-xl border text-left transition active:scale-[0.98] ${
+                          active
+                            ? 'border-[#1F6E5C] bg-[#EDF7F4] text-[#1E2B2A] ring-1 ring-[#1F6E5C]'
+                            : 'border-[#EAE4D8] bg-[#FCFBF8] text-[#4A5B58] hover:border-[#B8D4CB]'
                         }`}
                       >
                         <div className="flex items-center justify-between gap-1">
-                          <span className="flex items-center gap-1.5 text-sm font-extrabold text-[#1E2B2A]">
-                            <span
-                              className="w-2.5 h-2.5 rounded-full shrink-0"
-                              style={{ backgroundColor: s.color }}
-                            />
-                            <span>{s.name}</span>
-                          </span>
+                          <span className="text-xs font-extrabold">第 {w.week} 週</span>
+                          {cell?.status === 'normal' && cell.count !== null ? (
+                            <span className="font-num text-[10px] px-1.5 py-0.5 rounded-md font-extrabold bg-[#1F6E5C]/12 text-[#1F6E5C]">
+                              {cell.count}人
+                            </span>
+                          ) : cell?.status ? (
+                            <span className="text-[10px] px-1.5 py-0.5 rounded-md font-bold bg-rose-50 text-rose-700 truncate max-w-[48px]">
+                              {cell.note || '暫停'}
+                            </span>
+                          ) : null}
                         </div>
-                        <div className="mt-1.5 flex items-center justify-between text-[11px]">
-                          <span className="text-[#6B7C79] font-semibold">{s.weekdayZh}</span>
-                          <span
-                            className={`font-num font-bold ${
-                              reported > 0 ? 'text-[#1F6E5C]' : 'text-[#9AA8A5]'
-                            }`}
-                          >
-                            已填 {reported}/{weeks.length || 4} 週
-                          </span>
+                        <div className="text-[10px] font-bold text-[#1F6E5C] font-num mt-0.5">
+                          {w.isExtraHistorical ? '舊制紀錄' : `${w.wedLabel} 週三起`}
                         </div>
                       </button>
                     );
@@ -510,354 +662,169 @@ export default function PrayerApp() {
                 </div>
               </div>
 
-              {/* 步驟 2：選擇週次（清楚標示每週週三起計日期） */}
-              <div>
-                <div className="flex items-center justify-between gap-2 mb-2.5">
-                  <label className="text-xs font-extrabold text-[#1E2B2A] flex items-center gap-1.5">
-                    <span className="w-5 h-5 rounded-full bg-[#1F6E5C] text-white text-[11px] flex items-center justify-center font-num">
-                      2
-                    </span>
-                    <span>選擇週次（每週由週三起計）</span>
-                  </label>
-                </div>
+              {/* 聚會狀態切換 */}
+              <div className="grid grid-cols-3 gap-1.5 bg-[#F4F1EA] p-1 rounded-xl">
+                {[
+                  { id: 'normal', label: '正常聚會' },
+                  { id: 'suspended', label: '暫停／休息' },
+                  { id: 'special', label: '特別備註' },
+                ].map((m) => (
+                  <button
+                    key={m.id}
+                    type="button"
+                    onClick={() => {
+                      setEntryMode(m.id);
+                      if (m.id === 'suspended' && !noteInput.trim()) setNoteInput('暫停');
+                    }}
+                    className={`py-2 rounded-lg text-xs font-bold transition ${
+                      entryMode === m.id
+                        ? 'bg-white text-[#1E2B2A] shadow-2xs'
+                        : 'text-[#6B7C79] hover:text-[#1E2B2A]'
+                    }`}
+                  >
+                    {m.label}
+                  </button>
+                ))}
+              </div>
 
-                {loadingMonth && weeks.length === 0 ? (
-                  <div className="text-xs text-[#6B7C79] py-3">載入週次中...</div>
-                ) : (
-                  <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
-                    {weeks.map((w) => {
-                      const active = selectedWeek === w.week;
-                      const cell = activeRow?.cells?.find((c) => c.week === w.week);
-                      const sessionDate = w.sessionDates?.[selectedSession];
-                      const isBigRecommended = selectedSession === 'monthly_big' && w.week === 2;
-                      return (
+              {entryMode === 'normal' ? (
+                <div className="space-y-2.5">
+                  <div className="flex items-center gap-1.5 sm:gap-2">
+                    {selectedSession === 'monthly_big' && (
+                      <button
+                        type="button"
+                        onClick={() => adjustCount(-5)}
+                        className="w-10 h-13 rounded-2xl bg-[#F4F1EA] hover:bg-[#E9E4D8] text-[#1E2B2A] text-xs font-extrabold font-num active:scale-95 transition shrink-0"
+                        aria-label="減五人"
+                      >
+                        -5
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      onClick={() => adjustCount(-1)}
+                      className="w-11 h-13 rounded-2xl bg-[#F4F1EA] hover:bg-[#E9E4D8] text-[#1E2B2A] flex items-center justify-center active:scale-95 transition shrink-0"
+                      aria-label="減一人"
+                    >
+                      <Minus className="w-5 h-5" />
+                    </button>
+                    <div className="relative flex-1 min-w-0">
+                      <input
+                        ref={countInputRef}
+                        type="text"
+                        inputMode="numeric"
+                        pattern="[0-9]*"
+                        value={countInput}
+                        onChange={(e) => setCountInput(normalizeDigitInput(e.target.value))}
+                        placeholder={selectedSession === 'monthly_big' ? '例：145' : '例：15'}
+                        className="w-full h-13 px-3 pr-9 rounded-2xl border-2 border-[#D9D3C7] focus:border-[#1F6E5C] focus:outline-none text-center font-num text-2xl font-extrabold text-[#1E2B2A] bg-[#FCFBF8]"
+                      />
+                      <span className="absolute right-3.5 top-1/2 -translate-y-1/2 text-sm font-bold text-[#7A8A87]">
+                        人
+                      </span>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => adjustCount(1)}
+                      className="w-11 h-13 rounded-2xl bg-[#F4F1EA] hover:bg-[#E9E4D8] text-[#1E2B2A] flex items-center justify-center active:scale-95 transition shrink-0"
+                      aria-label="加一人"
+                    >
+                      <Plus className="w-5 h-5" />
+                    </button>
+                    {selectedSession === 'monthly_big' && (
+                      <button
+                        type="button"
+                        onClick={() => adjustCount(5)}
+                        className="w-10 h-13 rounded-2xl bg-[#F4F1EA] hover:bg-[#E9E4D8] text-[#1E2B2A] text-xs font-extrabold font-num active:scale-95 transition shrink-0"
+                        aria-label="加五人"
+                      >
+                        +5
+                      </button>
+                    )}
+                  </div>
+                  <input
+                    type="text"
+                    value={noteInput}
+                    onChange={(e) => setNoteInput(e.target.value)}
+                    maxLength={80}
+                    placeholder="可選備註（例如：聯合祈禱、公假後等，留空即可）"
+                    className="w-full px-3.5 py-2.5 rounded-xl border border-[#E5DFD2] text-[16px] sm:text-xs text-[#1E2B2A] bg-[#FCFBF8] focus:border-[#1F6E5C] focus:outline-none"
+                  />
+                </div>
+              ) : (
+                <div className="space-y-2.5">
+                  {entryMode === 'suspended' && (
+                    <div className="flex flex-wrap gap-1.5">
+                      {SUSPENDED_PRESETS.map((preset) => (
                         <button
-                          key={w.week}
+                          key={preset}
                           type="button"
-                          onClick={() => {
-                            setSelectedWeek(w.week);
-                            setCelebration(null);
-                          }}
-                          className={`p-2.5 rounded-2xl border-2 text-left transition active:scale-[0.98] ${
-                            active
-                              ? 'border-[#1F6E5C] bg-[#1F6E5C] text-white shadow-sm'
-                              : 'border-[#EAE4D8] bg-[#FCFBF8] text-[#1E2B2A] hover:border-[#9EC6BA]'
+                          onClick={() => setNoteInput(preset)}
+                          className={`px-3 py-1.5 rounded-full text-xs font-bold border transition ${
+                            noteInput === preset
+                              ? 'bg-amber-600 text-white border-amber-600'
+                              : 'bg-amber-50/70 text-amber-900 border-amber-200 hover:bg-amber-100'
                           }`}
                         >
-                          <div className="flex items-center justify-between gap-1">
-                            <span className="text-xs font-extrabold">第 {w.week} 週</span>
-                            {cell?.status === 'normal' && cell.count !== null ? (
-                              <span
-                                className={`font-num text-[11px] px-1.5 py-0.5 rounded-md font-extrabold ${
-                                  active
-                                    ? 'bg-white/20 text-white'
-                                    : 'bg-[#E6F4F0] text-[#1F6E5C]'
-                                }`}
-                              >
-                                {cell.count}人
-                              </span>
-                            ) : cell?.status ? (
-                              <span
-                                className={`text-[10px] px-1.5 py-0.5 rounded-md font-bold truncate max-w-[60px] ${
-                                  active
-                                    ? 'bg-amber-300/25 text-amber-100'
-                                    : 'bg-amber-50 text-amber-800'
-                                }`}
-                              >
-                                {cell.note || '暫停'}
-                              </span>
-                            ) : isBigRecommended ? (
-                              <span
-                                className={`text-[10px] px-1.5 py-0.5 rounded-md font-bold ${
-                                  active
-                                    ? 'bg-amber-300/25 text-amber-100'
-                                    : 'bg-amber-100 text-amber-800'
-                                }`}
-                              >
-                                常規
-                              </span>
-                            ) : null}
-                          </div>
-                          <div
-                            className={`text-[11px] font-bold mt-1 font-num ${
-                              active ? 'text-amber-200' : 'text-[#1F6E5C]'
-                            }`}
-                          >
-                            {w.wedLabel} 週三起
-                          </div>
-                          {sessionDate && (
-                            <div
-                              className={`text-[10px] mt-0.5 ${
-                                active ? 'text-white/80' : 'text-[#7A8A87]'
-                              }`}
-                            >
-                              本場：{sessionDate.zhDate}（{sessionDate.weekdayZh}）
-                            </div>
-                          )}
+                          {preset}
                         </button>
-                      );
-                    })}
-                  </div>
-                )}
-              </div>
-
-              {/* 步驟 3：填寫人數或暫停狀態 */}
-              <div className="pt-1 border-t border-[#F0ECE4]">
-                <div className="flex flex-wrap items-center justify-between gap-2 mb-3">
-                  <label className="text-xs font-extrabold text-[#1E2B2A] flex items-center gap-1.5">
-                    <span className="w-5 h-5 rounded-full bg-[#1F6E5C] text-white text-[11px] flex items-center justify-center font-num">
-                      3
-                    </span>
-                    <span>
-                      填寫「{activeSessionObj.name}」出席人數
-                    </span>
-                  </label>
-                  {activeExactDate && (
-                    <span className="text-[11px] font-bold text-[#1F6E5C] bg-[#E8F4F0] px-2.5 py-0.5 rounded-full">
-                      {activeExactDate}
-                    </span>
-                  )}
-                </div>
-
-                {/* 狀態切換（正常聚會 / 暫停休息 / 特別備註） */}
-                <div className="grid grid-cols-3 gap-1.5 bg-[#F4F1EA] p-1 rounded-xl mb-3">
-                  {[
-                    { id: 'normal', label: '正常聚會' },
-                    { id: 'suspended', label: '暫停／休息' },
-                    { id: 'special', label: '特別備註' },
-                  ].map((m) => (
-                    <button
-                      key={m.id}
-                      type="button"
-                      onClick={() => {
-                        setEntryMode(m.id);
-                        if (m.id === 'suspended' && !noteInput.trim()) setNoteInput('暫停');
-                      }}
-                      className={`py-2 rounded-lg text-xs font-bold transition ${
-                        entryMode === m.id
-                          ? 'bg-white text-[#1E2B2A] shadow-2xs'
-                          : 'text-[#6B7C79] hover:text-[#1E2B2A]'
-                      }`}
-                    >
-                      {m.label}
-                    </button>
-                  ))}
-                </div>
-
-                {entryMode === 'normal' ? (
-                  <div className="space-y-3">
-                    <div className="flex items-center gap-2">
-                      <button
-                        type="button"
-                        onClick={() => adjustCount(-1)}
-                        className="w-12 h-14 rounded-2xl bg-[#F4F1EA] hover:bg-[#E9E4D8] text-[#1E2B2A] flex items-center justify-center active:scale-95 transition shrink-0"
-                        aria-label="減一人"
-                      >
-                        <Minus className="w-5 h-5" />
-                      </button>
-                      <div className="relative flex-1">
-                        <input
-                          ref={countInputRef}
-                          type="text"
-                          inputMode="numeric"
-                          pattern="[0-9]*"
-                          value={countInput}
-                          onChange={(e) => setCountInput(e.target.value.replace(/[^\d]/g, ''))}
-                          placeholder={selectedSession === 'monthly_big' ? '例：145' : '例：15'}
-                          className="w-full h-14 px-4 pr-10 rounded-2xl border-2 border-[#D9D3C7] focus:border-[#1F6E5C] focus:outline-none text-center font-num text-2xl font-extrabold text-[#1E2B2A] bg-[#FCFBF8]"
-                        />
-                        <span className="absolute right-4 top-1/2 -translate-y-1/2 text-sm font-bold text-[#7A8A87]">
-                          人
-                        </span>
-                      </div>
-                      <button
-                        type="button"
-                        onClick={() => adjustCount(1)}
-                        className="w-12 h-14 rounded-2xl bg-[#F4F1EA] hover:bg-[#E9E4D8] text-[#1E2B2A] flex items-center justify-center active:scale-95 transition shrink-0"
-                        aria-label="加一人"
-                      >
-                        <Plus className="w-5 h-5" />
-                      </button>
+                      ))}
                     </div>
-                    <input
-                      type="text"
-                      value={noteInput}
-                      onChange={(e) => setNoteInput(e.target.value)}
-                      maxLength={80}
-                      placeholder="可選備註（例如：聯合祈禱、公假後等，留空即可）"
-                      className="w-full px-3.5 py-2.5 rounded-xl border border-[#E5DFD2] text-xs text-[#1E2B2A] bg-[#FCFBF8] focus:border-[#1F6E5C] focus:outline-none"
-                    />
-                  </div>
-                ) : (
-                  <div className="space-y-2.5">
-                    {entryMode === 'suspended' && (
-                      <div className="flex flex-wrap gap-1.5">
-                        {SUSPENDED_PRESETS.map((preset) => (
-                          <button
-                            key={preset}
-                            type="button"
-                            onClick={() => setNoteInput(preset)}
-                            className={`px-3 py-1.5 rounded-full text-xs font-bold border transition ${
-                              noteInput === preset
-                                ? 'bg-amber-600 text-white border-amber-600'
-                                : 'bg-amber-50/70 text-amber-900 border-amber-200 hover:bg-amber-100'
-                            }`}
-                          >
-                            {preset}
-                          </button>
-                        ))}
-                      </div>
-                    )}
-                    <input
-                      type="text"
-                      value={noteInput}
-                      onChange={(e) => setNoteInput(e.target.value)}
-                      maxLength={80}
-                      placeholder={
-                        entryMode === 'suspended'
-                          ? '請輸入暫停或公假原因（例：公假休息）'
-                          : '請輸入特別聚會說明'
-                      }
-                      className="w-full px-3.5 py-3 rounded-xl border-2 border-[#D9D3C7] text-sm font-semibold text-[#1E2B2A] bg-[#FCFBF8] focus:border-[#1F6E5C] focus:outline-none"
-                    />
-                  </div>
-                )}
-
-                {submitError && (
-                  <div className="mt-3 text-xs font-bold text-rose-700 bg-rose-50 border border-rose-200 rounded-xl px-3 py-2">
-                    {submitError}
-                  </div>
-                )}
-
-                <div className="mt-4 flex items-center gap-2">
-                  <button
-                    type="submit"
-                    disabled={submitting}
-                    className="flex-1 h-12 rounded-2xl bg-[#1F6E5C] hover:bg-[#195A4B] disabled:opacity-60 text-white text-sm font-extrabold shadow-sm active:scale-[0.99] transition flex items-center justify-center gap-1.5"
-                  >
-                    <Check className="w-4 h-4 stroke-[2.8]" />
-                    <span>
-                      {submitting
-                        ? '儲存中...'
-                        : isEditingExisting
-                        ? '更新本週祈禱會人數'
-                        : '提交祈禱會人數'}
-                    </span>
-                  </button>
-                  {isEditingExisting && (
-                    <button
-                      type="button"
-                      disabled={submitting}
-                      onClick={handleClearCell}
-                      className="h-12 px-3.5 rounded-2xl border border-rose-200 bg-rose-50 text-rose-700 hover:bg-rose-100 text-xs font-bold flex items-center gap-1 shrink-0 transition"
-                      title="清除此格紀錄"
-                    >
-                      <Trash2 className="w-4 h-4" />
-                      <span>清除</span>
-                    </button>
                   )}
+                  <input
+                    type="text"
+                    value={noteInput}
+                    onChange={(e) => setNoteInput(e.target.value)}
+                    maxLength={80}
+                    placeholder={
+                      entryMode === 'suspended'
+                        ? '請輸入暫停或公假原因（例：公假休息）'
+                        : '請輸入特別聚會說明'
+                    }
+                    className="w-full px-3.5 py-2.5 rounded-xl border-2 border-[#D9D3C7] text-[16px] sm:text-sm font-semibold text-[#1E2B2A] bg-[#FCFBF8] focus:border-[#1F6E5C] focus:outline-none"
+                  />
                 </div>
+              )}
+
+              {submitError && (
+                <div className="text-xs font-bold text-rose-700 bg-rose-50 border border-rose-200 rounded-xl px-3 py-2">
+                  {submitError}
+                </div>
+              )}
+
+              <div className="flex items-center gap-2 pt-0.5">
+                <button
+                  type="submit"
+                  disabled={submitting || !isMonthSynced}
+                  className="flex-1 h-12 rounded-2xl bg-[#1F6E5C] hover:bg-[#195A4B] disabled:opacity-55 text-white text-sm font-extrabold shadow-sm active:scale-[0.99] transition flex items-center justify-center gap-1.5"
+                >
+                  <Check className="w-4 h-4 stroke-[2.8]" />
+                  <span>
+                    {submitting
+                      ? '儲存中...'
+                      : isEditingExisting
+                      ? '更新本週祈禱會人數'
+                      : '提交祈禱會人數'}
+                  </span>
+                </button>
+                {isEditingExisting && (
+                  <button
+                    type="button"
+                    disabled={submitting || !isMonthSynced}
+                    onClick={handleClearCell}
+                    className={`h-12 px-3.5 rounded-2xl border text-xs font-extrabold flex items-center gap-1 shrink-0 transition ${
+                      confirmClear
+                        ? 'bg-rose-600 border-rose-600 text-white shadow-xs'
+                        : 'border-rose-200 bg-rose-50 text-rose-700 hover:bg-rose-100'
+                    }`}
+                    title="清除此格紀錄"
+                  >
+                    <Trash2 className="w-4 h-4" />
+                    <span>{confirmClear ? '再按確認' : '清除'}</span>
+                  </button>
+                )}
               </div>
             </form>
-
-            {/* 本月祈禱會一覽表（教牧點任何一格即可直接編輯） */}
-            <div className="bg-white rounded-[24px] border border-[#E8E3D9] p-4 shadow-2xs">
-              <div className="flex items-center justify-between gap-2 mb-3">
-                <div>
-                  <h2 className="text-sm font-extrabold text-[#1E2B2A]">
-                    {year} 年 {month} 月祈禱會一覽表
-                  </h2>
-                  <p className="text-[11px] text-[#6B7C79] mt-0.5">
-                    點擊表格中任意一格即可即時修改人數（每週由週三起計）
-                  </p>
-                </div>
-              </div>
-
-              <div className="overflow-x-auto -mx-1 px-1">
-                <table className="w-full text-xs border-collapse min-w-[440px]">
-                  <thead>
-                    <tr className="bg-[#F4F1EA] text-[#4A5B58]">
-                      <th className="py-2 px-2 text-left rounded-l-xl font-bold">場次</th>
-                      {weeks.map((w) => (
-                        <th key={w.week} className="py-2 px-1.5 text-center font-bold">
-                          <div>W{w.week}</div>
-                          <div className="font-num text-[10px] font-extrabold text-[#1F6E5C]">
-                            {w.wedLabel}
-                          </div>
-                        </th>
-                      ))}
-                      <th className="py-2 px-2 text-right rounded-r-xl font-extrabold">月均</th>
-                    </tr>
-                  </thead>
-                  <tbody className="divide-y divide-[#F0ECE4]">
-                    {rows.map((row) => (
-                      <tr
-                        key={row.key}
-                        className={row.isBig ? 'bg-amber-50/45' : 'hover:bg-[#FAF8F4]'}
-                      >
-                        <td className="py-2 px-2 font-extrabold text-[#1E2B2A] whitespace-nowrap">
-                          <span className="inline-flex items-center gap-1.5">
-                            <span
-                              className="w-2 h-2 rounded-full shrink-0"
-                              style={{ backgroundColor: row.color }}
-                            />
-                            <span>{row.shortName}</span>
-                          </span>
-                        </td>
-                        {row.cells.map((cell) => {
-                          const isSelected =
-                            selectedSession === row.key && selectedWeek === cell.week;
-                          return (
-                            <td key={cell.week} className="py-1.5 px-1 text-center">
-                              <button
-                                type="button"
-                                onClick={() => handleTapTableCell(row.key, cell.week)}
-                                className={`w-full min-h-[34px] px-1 rounded-xl font-num text-xs font-extrabold transition ${
-                                  isSelected
-                                    ? 'bg-[#1F6E5C] text-white ring-2 ring-[#1F6E5C]/30'
-                                    : cell.status === 'normal' && cell.count !== null
-                                    ? row.isBig
-                                      ? 'bg-amber-100 text-amber-900 hover:bg-amber-200'
-                                      : 'bg-[#EDF7F4] text-[#1F6E5C] hover:bg-[#D8EFE8]'
-                                    : cell.status
-                                    ? 'bg-rose-50 text-rose-700 text-[10px] hover:bg-rose-100'
-                                    : 'bg-[#F7F5F0] text-[#B3BEB9] hover:bg-[#ECE8DE]'
-                                }`}
-                              >
-                                {cell.status === 'normal' && cell.count !== null
-                                  ? cell.count
-                                  : cell.status
-                                  ? (cell.note || '暫停').slice(0, 4)
-                                  : '—'}
-                              </button>
-                            </td>
-                          );
-                        })}
-                        <td className="py-2 px-2 text-right font-num font-extrabold text-[#1E2B2A]">
-                          {row.monthAvg ?? '—'}
-                        </td>
-                      </tr>
-                    ))}
-                  </tbody>
-                  <tfoot>
-                    <tr className="border-t-2 border-[#E5DFD2] bg-[#FAF8F4]">
-                      <td className="py-2 px-2 font-extrabold text-[#1F6E5C]">週合計</td>
-                      {(monthData?.weeklyTotals || []).map((wt) => (
-                        <td
-                          key={wt.week}
-                          className="py-2 px-1 text-center font-num font-extrabold text-[#1F6E5C]"
-                        >
-                          {wt.allTotal > 0 ? wt.allTotal : '—'}
-                        </td>
-                      ))}
-                      <td className="py-2 px-2 text-right font-num font-extrabold text-[#1F6E5C]">
-                        {monthData?.summary?.regularAvgSum || '—'}
-                      </td>
-                    </tr>
-                  </tfoot>
-                </table>
-              </div>
-            </div>
           </div>
         ) : (
           <PrayerCharts refreshSignal={chartsRefresh} />
@@ -893,6 +860,72 @@ export default function PrayerApp() {
           })}
         </div>
       </nav>
+
+      {/* 置中報數成功祝福彈窗（確保無論表單捲動位置為何都能清楚看見） */}
+      {celebration &&
+        createPortal(
+          <div
+            role="dialog"
+            aria-modal="true"
+            className="fixed inset-0 z-50 bg-black/45 backdrop-blur-[2px] flex items-center justify-center p-4"
+            onClick={() => setCelebration(null)}
+          >
+            <div
+              className="w-full max-w-sm bg-white rounded-[28px] p-6 shadow-2xl animate-pop-in text-center space-y-4 relative"
+              onClick={(e) => e.stopPropagation()}
+            >
+              <button
+                type="button"
+                onClick={() => setCelebration(null)}
+                aria-label="關閉"
+                className="absolute right-4 top-4 w-8 h-8 rounded-full bg-[#F4F1EA] flex items-center justify-center text-[#5C6E6B]"
+              >
+                <X className="w-4 h-4" />
+              </button>
+              <div className="mx-auto w-14 h-14 rounded-2xl bg-[#E8F4F0] text-[#1F6E5C] flex items-center justify-center">
+                <Check className="w-7 h-7 stroke-[2.8]" />
+              </div>
+              <div>
+                <h2 className="text-lg font-extrabold text-[#1E2B2A]">{celebration.message}</h2>
+                <p className="text-xs font-bold text-[#1F6E5C] mt-1">
+                  {celebration.sessionName} · {celebration.weekLabel}
+                </p>
+                <p className="text-sm font-extrabold text-[#1E2B2A] mt-0.5">
+                  {celebration.dateLabel ? `${celebration.dateLabel} · ` : ''}
+                  {celebration.summaryText}
+                </p>
+              </div>
+              {celebration.verse && (
+                <div className="bg-[#FAF8F4] rounded-2xl p-3 border border-[#EAE4D8] text-xs text-[#4C5E5B] leading-relaxed text-left">
+                  「{celebration.verse.text}」
+                  <span className="block text-[11px] font-bold text-[#7A8A87] mt-1 text-right">
+                    —— {celebration.verse.ref}
+                  </span>
+                </div>
+              )}
+              <div className="grid grid-cols-2 gap-2 pt-1">
+                <button
+                  type="button"
+                  onClick={() => setCelebration(null)}
+                  className="h-11 rounded-2xl bg-[#1F6E5C] hover:bg-[#18594A] text-white text-xs font-extrabold transition"
+                >
+                  繼續填報
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setCelebration(null);
+                    setActiveTab('charts');
+                  }}
+                  className="h-11 rounded-2xl bg-[#F4F1EA] hover:bg-[#E9E4D8] text-[#1E2B2A] text-xs font-extrabold transition"
+                >
+                  查看圖表
+                </button>
+              </div>
+            </div>
+          </div>,
+          document.body
+        )}
     </div>
   );
 }

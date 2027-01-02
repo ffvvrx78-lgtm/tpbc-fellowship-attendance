@@ -46,7 +46,7 @@ for (let i = 0; i < rows.length; i += CHUNK) {
     )
     .join(',\n  ');
   lines.push(
-    `INSERT OR REPLACE INTO prayer_records (session_key, year, month, week, count, status, note, source) VALUES\n  ${vals};`
+    `INSERT OR IGNORE INTO prayer_records (session_key, year, month, week, count, status, note, source) VALUES\n  ${vals};`
   );
 }
 

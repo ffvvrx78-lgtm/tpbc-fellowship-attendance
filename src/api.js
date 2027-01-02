@@ -202,6 +202,13 @@ const serverApi = {
       body: JSON.stringify(payload),
     }),
 
+  adminUpdatePrayerRecord: (payload) =>
+    request('/api/admin/prayer/records', {
+      method: 'PUT',
+      headers: adminHeaders(),
+      body: JSON.stringify(payload),
+    }),
+
   getPrayerStats: (year = null) => {
     const q = year ? `?year=${encodeURIComponent(year)}` : '';
     return request(`/api/prayer/stats${q}`);

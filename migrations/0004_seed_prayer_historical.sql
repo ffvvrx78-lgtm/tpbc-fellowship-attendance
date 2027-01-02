@@ -15,7 +15,7 @@ CREATE TABLE IF NOT EXISTS prayer_records (
 );
 CREATE INDEX IF NOT EXISTS idx_prayer_ym ON prayer_records(year, month);
 
-INSERT OR REPLACE INTO prayer_records (session_key, year, month, week, count, status, note, source) VALUES
+INSERT OR IGNORE INTO prayer_records (session_key, year, month, week, count, status, note, source) VALUES
   ('monthly_big', 2024, 2, 1, 153, 'normal', '', 'historical_excel'),
   ('monthly_big', 2024, 4, 1, 162, 'normal', '', 'historical_excel'),
   ('monthly_big', 2024, 6, 1, 138, 'normal', '', 'historical_excel'),
@@ -56,7 +56,7 @@ INSERT OR REPLACE INTO prayer_records (session_key, year, month, week, count, st
   ('wed', 2024, 10, 3, 8, 'normal', '', 'historical_excel'),
   ('wed', 2024, 10, 4, 10, 'normal', '', 'historical_excel'),
   ('wed', 2024, 11, 1, 19, 'normal', '', 'historical_excel');
-INSERT OR REPLACE INTO prayer_records (session_key, year, month, week, count, status, note, source) VALUES
+INSERT OR IGNORE INTO prayer_records (session_key, year, month, week, count, status, note, source) VALUES
   ('wed', 2024, 11, 3, 10, 'normal', '', 'historical_excel'),
   ('wed', 2024, 11, 4, 10, 'normal', '', 'historical_excel'),
   ('wed', 2024, 12, 1, 10, 'normal', '', 'historical_excel'),
@@ -97,7 +97,7 @@ INSERT OR REPLACE INTO prayer_records (session_key, year, month, week, count, st
   ('thu', 2024, 10, 1, 12, 'normal', '', 'historical_excel'),
   ('thu', 2024, 10, 2, 11, 'normal', '', 'historical_excel'),
   ('thu', 2024, 10, 3, 9, 'normal', '', 'historical_excel');
-INSERT OR REPLACE INTO prayer_records (session_key, year, month, week, count, status, note, source) VALUES
+INSERT OR IGNORE INTO prayer_records (session_key, year, month, week, count, status, note, source) VALUES
   ('thu', 2024, 10, 4, 9, 'normal', '', 'historical_excel'),
   ('thu', 2024, 11, 1, 12, 'normal', '', 'historical_excel'),
   ('thu', 2024, 11, 2, 10, 'normal', '', 'historical_excel'),
@@ -138,7 +138,7 @@ INSERT OR REPLACE INTO prayer_records (session_key, year, month, week, count, st
   ('fri', 2024, 8, 3, 7, 'normal', '', 'historical_excel'),
   ('fri', 2024, 8, 4, 9, 'normal', '', 'historical_excel'),
   ('fri', 2024, 9, 2, 12, 'normal', '', 'historical_excel');
-INSERT OR REPLACE INTO prayer_records (session_key, year, month, week, count, status, note, source) VALUES
+INSERT OR IGNORE INTO prayer_records (session_key, year, month, week, count, status, note, source) VALUES
   ('fri', 2024, 9, 3, 12, 'normal', '', 'historical_excel'),
   ('fri', 2024, 9, 4, 9, 'normal', '', 'historical_excel'),
   ('fri', 2024, 10, 1, 11, 'normal', '', 'historical_excel'),
@@ -179,7 +179,7 @@ INSERT OR REPLACE INTO prayer_records (session_key, year, month, week, count, st
   ('sat', 2024, 6, 4, 17, 'normal', '', 'historical_excel'),
   ('sat', 2024, 6, 5, 15, 'normal', '', 'historical_excel'),
   ('sat', 2024, 7, 1, 18, 'normal', '', 'historical_excel');
-INSERT OR REPLACE INTO prayer_records (session_key, year, month, week, count, status, note, source) VALUES
+INSERT OR IGNORE INTO prayer_records (session_key, year, month, week, count, status, note, source) VALUES
   ('sat', 2024, 7, 2, 21, 'normal', '', 'historical_excel'),
   ('sat', 2024, 7, 3, 14, 'normal', '', 'historical_excel'),
   ('sat', 2024, 7, 4, 13, 'normal', '', 'historical_excel'),
@@ -220,7 +220,7 @@ INSERT OR REPLACE INTO prayer_records (session_key, year, month, week, count, st
   ('wed', 2025, 3, 3, 10, 'normal', '', 'historical_excel'),
   ('wed', 2025, 3, 4, 26, 'normal', '', 'historical_excel'),
   ('wed', 2025, 4, 1, 8, 'normal', '', 'historical_excel');
-INSERT OR REPLACE INTO prayer_records (session_key, year, month, week, count, status, note, source) VALUES
+INSERT OR IGNORE INTO prayer_records (session_key, year, month, week, count, status, note, source) VALUES
   ('wed', 2025, 4, 2, 7, 'normal', '', 'historical_excel'),
   ('wed', 2025, 4, 3, 10, 'normal', '', 'historical_excel'),
   ('wed', 2025, 4, 4, 24, 'normal', '', 'historical_excel'),
@@ -261,7 +261,7 @@ INSERT OR REPLACE INTO prayer_records (session_key, year, month, week, count, st
   ('thu', 2025, 2, 3, 11, 'normal', '', 'historical_excel'),
   ('thu', 2025, 2, 4, 12, 'normal', '', 'historical_excel'),
   ('thu', 2025, 3, 1, 9, 'normal', '', 'historical_excel');
-INSERT OR REPLACE INTO prayer_records (session_key, year, month, week, count, status, note, source) VALUES
+INSERT OR IGNORE INTO prayer_records (session_key, year, month, week, count, status, note, source) VALUES
   ('thu', 2025, 3, 3, 13, 'normal', '', 'historical_excel'),
   ('thu', 2025, 3, 4, 12, 'normal', '', 'historical_excel'),
   ('thu', 2025, 4, 1, 9, 'normal', '', 'historical_excel'),
@@ -302,7 +302,7 @@ INSERT OR REPLACE INTO prayer_records (session_key, year, month, week, count, st
   ('fri', 2025, 2, 2, 15, 'normal', '', 'historical_excel'),
   ('fri', 2025, 2, 3, 13, 'normal', '', 'historical_excel'),
   ('fri', 2025, 2, 4, 16, 'normal', '', 'historical_excel');
-INSERT OR REPLACE INTO prayer_records (session_key, year, month, week, count, status, note, source) VALUES
+INSERT OR IGNORE INTO prayer_records (session_key, year, month, week, count, status, note, source) VALUES
   ('fri', 2025, 3, 1, 16, 'normal', '', 'historical_excel'),
   ('fri', 2025, 3, 2, 13, 'normal', '', 'historical_excel'),
   ('fri', 2025, 3, 3, 15, 'normal', '', 'historical_excel'),
@@ -343,7 +343,7 @@ INSERT OR REPLACE INTO prayer_records (session_key, year, month, week, count, st
   ('fri', 2025, 11, 4, 14, 'normal', '', 'historical_excel'),
   ('fri', 2025, 12, 1, 13, 'normal', '', 'historical_excel'),
   ('fri', 2025, 12, 2, 12, 'normal', '', 'historical_excel');
-INSERT OR REPLACE INTO prayer_records (session_key, year, month, week, count, status, note, source) VALUES
+INSERT OR IGNORE INTO prayer_records (session_key, year, month, week, count, status, note, source) VALUES
   ('fri', 2025, 12, 3, 15, 'normal', '', 'historical_excel'),
   ('sat', 2025, 1, 1, 12, 'normal', '', 'historical_excel'),
   ('sat', 2025, 1, 2, 15, 'normal', '', 'historical_excel'),
@@ -384,7 +384,7 @@ INSERT OR REPLACE INTO prayer_records (session_key, year, month, week, count, st
   ('sat', 2025, 9, 3, 15, 'normal', '', 'historical_excel'),
   ('sat', 2025, 10, 1, 15, 'normal', '', 'historical_excel'),
   ('sat', 2025, 10, 2, 13, 'normal', '', 'historical_excel');
-INSERT OR REPLACE INTO prayer_records (session_key, year, month, week, count, status, note, source) VALUES
+INSERT OR IGNORE INTO prayer_records (session_key, year, month, week, count, status, note, source) VALUES
   ('sat', 2025, 10, 3, 13, 'normal', '', 'historical_excel'),
   ('sat', 2025, 10, 4, 16, 'normal', '', 'historical_excel'),
   ('sat', 2025, 10, 5, 13, 'normal', '', 'historical_excel'),
@@ -425,7 +425,7 @@ INSERT OR REPLACE INTO prayer_records (session_key, year, month, week, count, st
   ('wed', 2026, 5, 1, 10, 'normal', '', 'historical_excel'),
   ('wed', 2026, 5, 2, 9, 'normal', '', 'historical_excel'),
   ('wed', 2026, 5, 3, 8, 'normal', '', 'historical_excel');
-INSERT OR REPLACE INTO prayer_records (session_key, year, month, week, count, status, note, source) VALUES
+INSERT OR IGNORE INTO prayer_records (session_key, year, month, week, count, status, note, source) VALUES
   ('wed', 2026, 5, 4, 25, 'normal', '', 'historical_excel'),
   ('wed', 2026, 6, 1, 11, 'normal', '', 'historical_excel'),
   ('wed', 2026, 6, 2, 11, 'normal', '', 'historical_excel'),
@@ -466,7 +466,7 @@ INSERT OR REPLACE INTO prayer_records (session_key, year, month, week, count, st
   ('thu', 2026, 5, 1, 14, 'normal', '', 'historical_excel'),
   ('thu', 2026, 5, 2, 12, 'normal', '', 'historical_excel'),
   ('thu', 2026, 5, 3, 12, 'normal', '', 'historical_excel');
-INSERT OR REPLACE INTO prayer_records (session_key, year, month, week, count, status, note, source) VALUES
+INSERT OR IGNORE INTO prayer_records (session_key, year, month, week, count, status, note, source) VALUES
   ('thu', 2026, 5, 4, 13, 'normal', '', 'historical_excel'),
   ('thu', 2026, 6, 1, 0, 'normal', '', 'historical_excel'),
   ('thu', 2026, 6, 2, 13, 'normal', '', 'historical_excel'),
@@ -507,7 +507,7 @@ INSERT OR REPLACE INTO prayer_records (session_key, year, month, week, count, st
   ('fri', 2026, 3, 4, 14, 'normal', '', 'historical_excel'),
   ('fri', 2026, 4, 2, 10, 'normal', '', 'historical_excel'),
   ('fri', 2026, 4, 3, 13, 'normal', '', 'historical_excel');
-INSERT OR REPLACE INTO prayer_records (session_key, year, month, week, count, status, note, source) VALUES
+INSERT OR IGNORE INTO prayer_records (session_key, year, month, week, count, status, note, source) VALUES
   ('fri', 2026, 4, 4, 10, 'normal', '', 'historical_excel'),
   ('fri', 2026, 5, 1, 12, 'normal', '', 'historical_excel'),
   ('fri', 2026, 5, 2, 13, 'normal', '', 'historical_excel'),
@@ -548,7 +548,7 @@ INSERT OR REPLACE INTO prayer_records (session_key, year, month, week, count, st
   ('sat', 2026, 2, 1, 13, 'normal', '', 'historical_excel'),
   ('sat', 2026, 2, 2, 12, 'normal', '', 'historical_excel'),
   ('sat', 2026, 2, 3, 18, 'normal', '', 'historical_excel');
-INSERT OR REPLACE INTO prayer_records (session_key, year, month, week, count, status, note, source) VALUES
+INSERT OR IGNORE INTO prayer_records (session_key, year, month, week, count, status, note, source) VALUES
   ('sat', 2026, 2, 4, 17, 'normal', '', 'historical_excel'),
   ('sat', 2026, 3, 1, 16, 'normal', '', 'historical_excel'),
   ('sat', 2026, 3, 2, 16, 'normal', '', 'historical_excel'),
@@ -589,6 +589,6 @@ INSERT OR REPLACE INTO prayer_records (session_key, year, month, week, count, st
   ('sat', 2026, 11, 4, 18, 'normal', '', 'historical_excel'),
   ('sat', 2026, 12, 1, 14, 'normal', '', 'historical_excel'),
   ('sat', 2026, 12, 2, 19, 'normal', '', 'historical_excel');
-INSERT OR REPLACE INTO prayer_records (session_key, year, month, week, count, status, note, source) VALUES
+INSERT OR IGNORE INTO prayer_records (session_key, year, month, week, count, status, note, source) VALUES
   ('sat', 2026, 12, 3, 18, 'normal', '', 'historical_excel'),
   ('sat', 2026, 12, 4, NULL, 'suspended', '公假休息', 'historical_excel');
